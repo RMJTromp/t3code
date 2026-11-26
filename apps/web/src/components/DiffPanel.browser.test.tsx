@@ -74,6 +74,8 @@ vi.mock("~/state/entities", () => ({
   useThreadCheckpointSummaries: () => state.checkpoints,
   useQuietThreadVisibleTurnItems: () => [],
   useQuietThreadProjection: () => null,
+  readThreadShell: () => state.thread, // fork:main-file
+  readProject: () => state.project, // fork:main-file
 }));
 vi.mock("~/state/filesystem", () => ({
   useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
@@ -109,7 +111,8 @@ vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null 
 
 import DiffPanel from "./DiffPanel";
 import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { useMainFileStore } from "~/fork/mainFile/store"; // fork:main-file
 
 const cwd = "/project-worktree";
 const errorMessage = "Could not find a common commit between 'origin/orphan' and HEAD.";
@@ -143,6 +146,7 @@ function setup(failedBaseRef: string | null) {
     });
     useDiffPanelSessionStore.setState({ collapsedFileKeysByScopeKey: {} });
     useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+    useMainFileStore.setState({ byScope: {} }); // fork:main-file
   };
   reset();
   state.diffFilesCollapsed = false;
@@ -277,9 +281,10 @@ it("opens a repository-relative file from a nested project without a remote", as
     </RegistryContext.Provider>,
   );
   await userEvent.click(screen.getByText(path, { exact: true }));
-  expect(
-    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, context.threadRef),
-  ).toMatchObject({ activeSurfaceId: "file:back\\slash.txt" });
+  // fork:main-file — files open in the main view, not the right panel.
+  expect(Object.values(useMainFileStore.getState().byScope)).toEqual([
+    expect.objectContaining({ kind: "file", relativePath: "back\\slash.txt" }),
+  ]);
 });
 
 it("explains a branch diff whose only changes are hidden test files", async () => {
@@ -521,9 +526,10 @@ it("opens a file from a tool call's diff by the path its agent recorded", async 
     </RegistryContext.Provider>,
   );
   await userEvent.click(screen.getByText("src/a.ts", { exact: true }));
+  // fork:main-file — files open in the main view, not the right panel.
   await vi.waitFor(() =>
-    expect(
-      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, context.threadRef),
-    ).toMatchObject({ activeSurfaceId: "file:src/a.ts" }),
+    expect(Object.values(useMainFileStore.getState().byScope)).toEqual([
+      expect.objectContaining({ kind: "file", relativePath: "src/a.ts" }),
+    ]),
   );
 });

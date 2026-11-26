@@ -1,13 +1,22 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
-import type { ProjectExtraScript, ThreadId, Workspace } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectExtraScript,
+  ProjectId,
+  ThreadId,
+  Workspace,
+} from "@t3tools/contracts";
 import { ChevronDownIcon, PlayIcon, PlusIcon } from "lucide-react";
 
 import { Button } from "../../components/ui/button";
 import {
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuSub,
   MenuSubPopup,
   MenuSubTrigger,
@@ -31,7 +40,7 @@ import { workspaceAcceptsChats } from "./logic";
  * row on its empty screen.
  * Renders nothing outside a workspace.
  */
-export function RunScriptMenu({ variant }: { variant: "submenu" | "empty" }) {
+export function RunScriptMenu({ variant }: { variant: "submenu" | "empty" | "items" }) {
   const active = useActiveWorkspaceLocation();
   const workspace = useWorkspaceForPath(active.environmentId, active.worktreePath);
   const { scripts } = useProjectWorkspaceScripts(
@@ -39,8 +48,10 @@ export function RunScriptMenu({ variant }: { variant: "submenu" | "empty" }) {
     workspace?.projectId ?? null,
   );
   const command = useAtomCommand(forkWorkspaceEnvironment.command);
-  const navigate = useNavigate();
-  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const openScriptSettings = useOpenWorkspaceScriptSettings(
+    active.environmentId,
+    workspace?.projectId ?? null,
+  );
   const runnable = scripts.filter((script) => script.command.trim().length > 0);
   if (
     active.environmentId === null ||
@@ -66,19 +77,6 @@ export function RunScriptMenu({ variant }: { variant: "submenu" | "empty" }) {
     });
   };
 
-  const openScriptSettings = () => {
-    const project = readProject(scopeProjectRef(environmentId, workspace.projectId));
-    if (project === null) return;
-    void navigate({
-      to: "/settings/projects",
-      search: {
-        project: deriveLogicalProjectKeyFromSettings(project, groupingSettings),
-        machine: undefined,
-      },
-      hash: "workspace-scripts",
-    });
-  };
-
   const addScriptItem = (
     <MenuItem onClick={openScriptSettings}>
       <PlusIcon />
@@ -96,6 +94,17 @@ export function RunScriptMenu({ variant }: { variant: "submenu" | "empty" }) {
   ));
   const items = runnable.length === 0 ? addScriptItem : scriptItems;
 
+  if (variant === "items") {
+    return (
+      <>
+        <MenuSeparator />
+        <MenuGroup>
+          <MenuGroupLabel>Workspace scripts</MenuGroupLabel>
+          {items}
+        </MenuGroup>
+      </>
+    );
+  }
   if (variant === "submenu") {
     return (
       <MenuSub>
@@ -154,4 +163,26 @@ export function showScriptTerminal(
   terminalId: string,
 ) {
   useRightPanelStore.getState().openTerminal(scopeThreadRef(environmentId, threadId), terminalId);
+}
+
+/** Opens the project's workspace script settings. */
+function useOpenWorkspaceScriptSettings(
+  environmentId: EnvironmentId | null,
+  projectId: ProjectId | null,
+) {
+  const navigate = useNavigate();
+  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  return () => {
+    if (environmentId === null || projectId === null) return;
+    const project = readProject(scopeProjectRef(environmentId, projectId));
+    if (project === null) return;
+    void navigate({
+      to: "/settings/projects",
+      search: {
+        project: deriveLogicalProjectKeyFromSettings(project, groupingSettings),
+        machine: undefined,
+      },
+      hash: "workspace-scripts",
+    });
+  };
 }

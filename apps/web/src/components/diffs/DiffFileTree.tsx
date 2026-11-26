@@ -23,6 +23,7 @@ import {
   buildDiffFileTreeUpdates,
   compareDiffFileTreeEntries,
   collectDirectoryPaths,
+  diffFileStatParts,
   diffFileTreeModel,
   type DiffFileTreeEntry,
 } from "./diffFileTree.logic";
@@ -30,6 +31,14 @@ import { diffFileTreePositions } from "@t3tools/client-runtime/diff-file-order";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export type { DiffFileTreeEntry } from "./diffFileTree.logic";
+
+// fork:diff-stats — line counts sit a size below the file names they follow.
+const DIFF_STAT_CSS = `
+  [data-item-section="decoration"] {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+`;
 
 interface DiffFileTreeProps {
   readonly entries: ReadonlyArray<DiffFileTreeEntry>;
@@ -73,6 +82,32 @@ export function DiffFileTree({
     path: presented.modelPath(entry.path),
     status: entry.status,
   }));
+  // fork:diff-stats — Pierre keeps the first decoration renderer, so it reads the latest stats here.
+  const statKey = JSON.stringify(
+    entries.flatMap((entry) =>
+      entry.stat ? [[entry.path, entry.stat.additions, entry.stat.deletions]] : [],
+    ),
+  );
+  const statsRef = useRef(new Map<string, NonNullable<DiffFileTreeEntry["stat"]>>());
+  const renderStat = useStableCallback((modelPath: string) => {
+    const stat = statsRef.current.get(presented.selectionPath(modelPath));
+    if (!stat) return null;
+    const parts = diffFileStatParts(stat);
+    if (parts.length === 0) return null;
+    return {
+      text: parts.map((part) => part.text).join(" "),
+      parts: parts.flatMap((part, index) => [
+        ...(index > 0 ? [{ text: "\u00a0" }] : []),
+        {
+          text: part.text,
+          color:
+            part.kind === "addition"
+              ? "var(--diff-addition-foreground)"
+              : "var(--diff-deletion-foreground)",
+        },
+      ]),
+    };
+  });
   const syncingSelectionRef = useRef(false);
   const handledRevealRef = useRef<{
     path: string;
@@ -96,9 +131,10 @@ export function DiffFileTree({
     icons,
     onSelectionChange: handleSelectionChange,
     paths: [],
+    renderRowDecoration: ({ item, row }) => (row.kind === "file" ? renderStat(item.path) : null), // fork:diff-stats
     search: false,
     sort: ordering.sort,
-    unsafeCSS: PIERRE_TREE_UNSAFE_CSS,
+    unsafeCSS: `${PIERRE_TREE_UNSAFE_CSS}${DIFF_STAT_CSS}`, // fork:diff-stats
   });
   const allDirectoriesExpanded = useSyncExternalStore(
     (listener) => subscribeOncePerTask(model, listener),
@@ -155,6 +191,15 @@ export function DiffFileTree({
     }
     model.setGitStatus(gitStatus);
   }, [directoryPaths, gitStatus, model, modelPaths, ordering, positions, presented]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fork:diff-stats: re-renders the Pierre rows' stat decorations when the counts change
+  useEffect(() => {
+    const stats = JSON.parse(statKey) as Array<[string, number, number]>;
+    statsRef.current = new Map(
+      stats.map(([path, additions, deletions]) => [path, { additions, deletions }] as const),
+    );
+    model.setComposition(model.getComposition());
+  }, [model, statKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands ancestors, selects and scrolls to the requested file in the Pierre tree model
   useEffect(() => {

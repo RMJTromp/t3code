@@ -172,6 +172,10 @@ export interface RightPanelTabsProps {
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
+  /** fork:sidebar — tabs that are always there, without a close button. */
+  pinnedSurfaceIds?: ReadonlySet<string>;
+  /** fork:sidebar — "+" menu entries that live elsewhere, by their English label. */
+  hiddenAddActions?: ReadonlySet<string>;
   children: ReactNode;
 }
 
@@ -958,6 +962,7 @@ function RightPanelTab(
     renaming: boolean;
     canRename: boolean;
     ownsDesktopTitleBar: boolean;
+    pinned?: boolean; // fork:sidebar
   },
 ) {
   const gt = useGT();
@@ -989,24 +994,39 @@ function RightPanelTab(
         ? sideChatShell.title
         : formatSubagentDisplayTitle(sideChatShell.title);
   const sideChatState = sideChatTabState(sideChatShell);
+  const surfaceIcon = (
+    <>
+      <SurfaceIcon
+        surface={surface}
+        previewUrl={props.previewUrl}
+        previewCapturedUrl={props.previewCapturedUrl}
+        theme={props.theme}
+        environmentId={props.environmentId}
+        pullRequestStatusSeed={props.pullRequestStatusSeed}
+      />
+      {props.pending ? (
+        <span
+          className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
+          aria-hidden
+        />
+      ) : null}
+    </>
+  );
   const content = (
     <>
-      <PanelTabCloseButton label={gt("Close {title}", { title })} onClick={() => onClose(surface)}>
-        <SurfaceIcon
-          surface={surface}
-          previewUrl={props.previewUrl}
-          previewCapturedUrl={props.previewCapturedUrl}
-          theme={props.theme}
-          environmentId={props.environmentId}
-          pullRequestStatusSeed={props.pullRequestStatusSeed}
-        />
-        {props.pending ? (
-          <span
-            className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
-            aria-hidden
-          />
-        ) : null}
-      </PanelTabCloseButton>
+      {/* fork:sidebar — a pinned tab has nothing to close. */}
+      {props.pinned ? (
+        <span className="relative flex size-4 shrink-0 items-center justify-center">
+          <span className="relative flex size-3 items-center justify-center">{surfaceIcon}</span>
+        </span>
+      ) : (
+        <PanelTabCloseButton
+          label={gt("Close {title}", { title })}
+          onClick={() => onClose(surface)}
+        >
+          {surfaceIcon}
+        </PanelTabCloseButton>
+      )}
       {audio === "none" || !audioRuntimeTabId ? null : (
         <SharedTooltipTrigger
           render={
@@ -1229,7 +1249,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           },
         ]
       : []),
-  ] as const;
+  ].filter((action) => !props.hiddenAddActions?.has(action.label)); // fork:sidebar
   const canAddSurface = addSurfaceActions.some((action) => action.available);
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
@@ -1533,6 +1553,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                     renaming={renamingDevice === surface.id}
                     canRename={props.onRenameDevice !== undefined}
                     ownsDesktopTitleBar={ownsDesktopTitleBar}
+                    pinned={props.pinnedSurfaceIds?.has(surface.id) === true} // fork:sidebar
                     onActivate={onActivateTab}
                     onClose={onCloseTab}
                     onAuxClick={onTabAuxClick}
@@ -1615,7 +1636,9 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                     );
                   })}
                   {/* fork:workspaces */}
-                  <ForkRunScriptMenu variant="submenu" />
+                  {props.hiddenAddActions?.has("Terminal") ? null : (
+                    <ForkRunScriptMenu variant="submenu" />
+                  )}
                 </MenuPopup>
               </Menu>
             ) : null}

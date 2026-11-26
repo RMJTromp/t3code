@@ -1,8 +1,23 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ContextMenuItem, EnvironmentId, ThreadId, Workspace } from "@t3tools/contracts";
-import { ArchiveRestoreIcon, HistoryIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, memo, useEffect, useRef, useState } from "react";
+import {
+  ArchiveRestoreIcon,
+  FileDiffIcon,
+  FileIcon,
+  HistoryIcon,
+  MessageSquareIcon,
+  PlusIcon,
+} from "lucide-react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  memo,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -30,6 +45,7 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { useThreadShell, useThreadShells, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { closeMainFile, type MainFile, setMainFileShown, useMainFile } from "../mainFile/store";
 import { BrailleSpinner } from "./BrailleSpinner";
 import { showScriptTerminal } from "./RunScriptMenu";
 import { useWorkspaceLastLocation } from "./lastLocation";
@@ -53,23 +69,53 @@ import { useThreadAttention } from "./useThreadAttention";
 type TabMenuAction = "mark-unread" | "rename" | "close" | "close-others";
 const DRAFT_TITLE = "Untitled";
 
-/** Renders nothing unless the open chat or draft belongs to a workspace. */
+/**
+ * A workspace's chats, led by its file tab. Outside a workspace only an open file
+ * gets a strip, beside the chat in view.
+ */
 export const WorkspaceTabs = memo(function WorkspaceTabs({
   environmentId,
   threadId,
   draftId,
+  mainFileScope,
 }: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
   draftId: DraftId | null;
+  mainFileScope: string | null;
 }) {
   const thread = useThreadShell(draftId === null ? scopeThreadRef(environmentId, threadId) : null);
   const draft = useComposerDraftStore((state) =>
     draftId === null ? null : state.getDraftSession(draftId),
   );
+  const mainFile = useMainFile(mainFileScope);
   const source = thread ?? draft;
   const workspace = useWorkspaceForPath(environmentId, source?.worktreePath ?? null);
-  if (workspace === null || workspace.projectId !== source?.projectId) return null;
+  const fileTab =
+    mainFile === null || mainFileScope === null ? null : (
+      <MainFileTab scope={mainFileScope} file={mainFile} />
+    );
+  const fileShown = mainFile?.shown === true;
+  if (workspace === null || workspace.projectId !== source?.projectId) {
+    if (fileTab === null || mainFileScope === null) return null;
+    return (
+      <div className="flex h-9 min-h-9 shrink-0 items-center gap-1 border-border border-b px-2">
+        <div role="tablist" aria-label="Main view" className="flex items-center gap-1">
+          {fileTab}
+          <ChatTab
+            title={thread?.title ?? DRAFT_TITLE}
+            closeLabel="Show chat"
+            working={false}
+            marker={null}
+            active={!fileShown}
+            renaming={false}
+            onSelect={() => setMainFileShown(mainFileScope, false)}
+            onClose={() => setMainFileShown(mainFileScope, false)}
+          />
+        </div>
+      </div>
+    );
+  }
   return (
     <WorkspaceTabStrip
       environmentId={environmentId}
@@ -77,9 +123,36 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({
       viewedThreadId={threadId}
       activeThreadId={draftId === null ? threadId : null}
       activeDraftId={draftId}
+      fileTab={fileTab}
+      fileShown={fileShown}
+      onShowChat={() => {
+        if (mainFileScope !== null) setMainFileShown(mainFileScope, false);
+      }}
     />
   );
 });
+
+function fileName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1) || path;
+}
+
+function MainFileTab({ scope, file }: { scope: string; file: MainFile }) {
+  return (
+    <ChatTab
+      title={fileName(file.relativePath)}
+      closeLabel={`Close ${fileName(file.relativePath)}`}
+      icon={
+        file.kind === "diff" ? <FileDiffIcon className="size-3" /> : <FileIcon className="size-3" />
+      }
+      working={false}
+      marker={null}
+      active={file.shown}
+      renaming={false}
+      onSelect={() => setMainFileShown(scope, true)}
+      onClose={() => closeMainFile(scope)}
+    />
+  );
+}
 
 function WorkspaceTabStrip({
   environmentId,
@@ -87,6 +160,9 @@ function WorkspaceTabStrip({
   viewedThreadId,
   activeThreadId,
   activeDraftId,
+  fileTab,
+  fileShown,
+  onShowChat,
 }: {
   environmentId: EnvironmentId;
   workspace: Workspace;
@@ -94,8 +170,21 @@ function WorkspaceTabStrip({
   viewedThreadId: ThreadId;
   activeThreadId: ThreadId | null;
   activeDraftId: DraftId | null;
+  fileTab: ReactNode;
+  /** The file covers the chat in view, so no chat tab reads as active. */
+  fileShown: boolean;
+  onShowChat: () => void;
 }) {
-  const { newChat, openDraft, openThread } = useOpenWorkspace();
+  const workspaceNavigation = useOpenWorkspace();
+  const { newChat } = workspaceNavigation;
+  const openDraft = (draftId: DraftId) => {
+    onShowChat();
+    return workspaceNavigation.openDraft(draftId);
+  };
+  const openThread = (environment: EnvironmentId, threadId: ThreadId) => {
+    onShowChat();
+    return workspaceNavigation.openThread(environment, threadId);
+  };
   const { archiveThread, markThreadUnread } = useThreadActions();
   const updateMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -292,6 +381,7 @@ function WorkspaceTabStrip({
           onKeyDown={onTabKeyDown}
           className="flex h-full w-max min-w-full items-center gap-1"
         >
+          {fileTab}
           {tabs.map((tab) => {
             if (tab.kind === "draft") {
               const { draft } = tab;
@@ -302,7 +392,7 @@ function WorkspaceTabStrip({
                   closeLabel="Discard draft"
                   working={false}
                   marker={draft.hasContent ? "draft" : null}
-                  active={draft.draftId === activeDraftId}
+                  active={!fileShown && draft.draftId === activeDraftId}
                   renaming={false}
                   onSelect={() => void openDraft(draft.draftId)}
                   onClose={() => closeDraft(draft.draftId)}
@@ -317,7 +407,7 @@ function WorkspaceTabStrip({
                 title={thread.title}
                 working={attention.working}
                 marker={attention.unread ? "unread" : null}
-                active={thread.id === activeTabId}
+                active={!fileShown && thread.id === activeTabId}
                 renaming={renamingId === thread.id}
                 onSelect={() => void openThread(environmentId, thread.id)}
                 onClose={() => void closeChats([thread.id])}
@@ -351,6 +441,7 @@ function WorkspaceTabStrip({
 /** Same markup and look as upstream's right-panel tabs (`RightPanelTab`). */
 function ChatTab(props: {
   title: string;
+  icon?: ReactNode;
   closeLabel?: string;
   working: boolean;
   /** A dot after the title: a finished turn to read, or text waiting to be sent. */
@@ -384,7 +475,7 @@ function ChatTab(props: {
         {props.working ? (
           <BrailleSpinner className="text-2xs" />
         ) : (
-          <MessageSquareIcon className="size-3" />
+          (props.icon ?? <MessageSquareIcon className="size-3" />)
         )}
       </PanelTabCloseButton>
       {props.renaming ? (

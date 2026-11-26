@@ -4,6 +4,7 @@ import { type ComponentProps, type ReactNode, type RefObject } from "react";
 
 import { Command, CommandFooter, CommandInput, CommandPanel } from "./ui/command";
 import { Kbd, KbdGroup } from "./ui/kbd";
+import { useSearchEverywhereTab } from "../fork/searchEverywhere/state"; // fork:search-everywhere
 
 /**
  * A view replacing another inside an open dialog mounts with focus on the body,
@@ -65,6 +66,7 @@ export function CommandPaletteContent({
   testId,
   ...commandProps
 }: CommandPaletteContentProps) {
+  const escapeCloses = useSearchEverywhereTab() !== null; // fork:search-everywhere
   return (
     <div className="contents" data-testid={testId}>
       <Command {...commandProps}>
@@ -120,7 +122,7 @@ export function CommandPaletteContent({
             ) : null}
             <KbdGroup>
               <Kbd>Esc</Kbd>
-              <span>{escapeLabel ?? <T>Close</T>}</span>
+              <span>{(!escapeCloses && escapeLabel) || <T>Close</T>}</span>
             </KbdGroup>
           </div>
           {footerTrailing}

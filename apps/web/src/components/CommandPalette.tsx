@@ -280,6 +280,12 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
+import {
+  handleSearchEverywhereKeyDown,
+  SearchEverywhereTabs,
+} from "../fork/searchEverywhere/SearchEverywhereTabs"; // fork:search-everywhere
+import { isSearchEverywhereOpen, useSearchEverywhereTab } from "../fork/searchEverywhere/state"; // fork:search-everywhere
+import { useSearchEverywhereAllGroups } from "../fork/searchEverywhere/allTabGroups"; // fork:search-everywhere
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -353,7 +359,12 @@ export function CommandPalette({ children }: { children: ReactNode }) {
             eventDetails.cancel();
             return;
           }
-          if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
+          if (
+            !open &&
+            eventDetails.reason === "escape-key" &&
+            state.mode !== "command" &&
+            !isSearchEverywhereOpen() // fork:search-everywhere
+          ) {
             eventDetails.cancel();
             dispatchCommandPalette({ _tag: "BackToCommand" });
             return;
@@ -390,6 +401,7 @@ function CommandPaletteDialog(props: {
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
+  const searchEverywhereTab = useSearchEverywhereTab(); // fork:search-everywhere
 
   return (
     <CommandDialogPopup
@@ -400,9 +412,14 @@ function CommandPaletteDialog(props: {
             ? gt("Search project contents")
             : gt("Command palette")
       }
-      className={cn("overflow-hidden", props.mode === "content" && "h-105")}
+      className={cn(
+        "overflow-hidden",
+        props.mode === "content" && "h-105",
+        searchEverywhereTab !== null && "h-105 max-w-2xl [&_[data-slot=command-footer]]:mt-auto", // fork:search-everywhere
+      )}
       data-command-palette="true"
       data-palette-mode={props.mode}
+      onKeyDownCapture={handleSearchEverywhereKeyDown} // fork:search-everywhere
       data-testid="command-palette"
       finalFocus={() => {
         if (restoreWorkspaceFocusFromPalette()) return false;
@@ -418,6 +435,7 @@ function CommandPaletteDialog(props: {
         props.setOpen(false);
       }}
     >
+      <SearchEverywhereTabs /> {/* fork:search-everywhere */}
       {props.mode === "files" ? (
         <ProjectFilePicker setOpen={props.setOpen} />
       ) : props.mode === "content" ? (
@@ -2587,7 +2605,12 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
-  let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
+  const searchEverywhereGroups = useSearchEverywhereAllGroups(deferredQuery); // fork:search-everywhere
+  let displayedGroups: CommandPaletteView["groups"] = [
+    ...searchEverywhereGroups.leading,
+    ...filteredGroups,
+    ...searchEverywhereGroups.trailing,
+  ]; // fork:search-everywhere
   if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),

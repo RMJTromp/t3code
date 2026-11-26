@@ -16,6 +16,7 @@ import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
+import { isSearchEverywhereOpen, routePaletteShortcutToTab } from "../fork/searchEverywhere/state"; // fork:search-everywhere
 
 function consume(event: KeyboardEvent): void {
   event.preventDefault();
@@ -29,6 +30,7 @@ const toggleOverlay =
     if (mode === null) return false;
     consume(event);
     if (event.repeat) return;
+    if (routePaletteShortcutToTab(mode)) return; // fork:search-everywhere
     dispatchCommandPalette({ _tag: "ToggleMode", mode });
   };
 
@@ -58,6 +60,11 @@ export function installCommandPaletteCommands(
         if (!open || mode === "command") return false;
         consume(event);
         if (event.repeat) return;
+        // fork:search-everywhere
+        if (isSearchEverywhereOpen()) {
+          dispatchCommandPalette({ _tag: "SetOpen", open: false });
+          return;
+        }
         dispatchCommandPalette({ _tag: "BackToCommand" });
       },
     },

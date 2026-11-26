@@ -6,7 +6,6 @@ import type { MessageResolver } from "~/i18n/messages";
 
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
 import { useTheme } from "~/hooks/useTheme";
-import { useRightPanelStore } from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
@@ -19,6 +18,8 @@ import {
   PROJECT_FILE_PICKER_RESULT_LIMIT,
 } from "./ProjectFilePicker.logic";
 import { useProjectFilePickerQuery } from "./projectFilesQueryState";
+import { searchEverywhereInitialQuery } from "~/fork/searchEverywhere/state"; // fork:search-everywhere
+import { openFileForEditing } from "~/fork/searchEverywhere/openFile"; // fork:search-everywhere
 
 interface ProjectFilePickerProps {
   readonly setOpen: (open: boolean) => void;
@@ -85,7 +86,7 @@ function OpenProjectFilePicker(props: ProjectFilePickerProps & { target: ActiveP
   const { target } = props;
   const gt = useGT();
   const messages = useMessages();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(searchEverywhereInitialQuery); // fork:search-everywhere
   const [highlightedItemValue, setHighlightedItemValue] = useState<string | null>(null);
   const result = useProjectFilePickerQuery(
     target.environmentId,
@@ -119,7 +120,7 @@ function OpenProjectFilePicker(props: ProjectFilePickerProps & { target: ActiveP
     ),
     icon: <PierreEntryIcon pathValue={match.path} kind="file" theme={resolvedTheme} />,
     run: async () => {
-      useRightPanelStore.getState().openFile(target.threadRef, match.path);
+      openFileForEditing(target.threadRef, match.path); // fork:search-everywhere
     },
   }));
 

@@ -1746,7 +1746,11 @@ export default function DiffPanel({
                     viewerRef={attachCodeView}
                     onScroll={codeViewScroll.onScroll}
                     codeViewKey={codeViewMountKey}
-                    className="h-full min-h-0 overflow-auto"
+                    className={cn(
+                      "h-full min-h-0 overflow-auto",
+                      // fork:main-file — the last lines scroll clear of the chat box.
+                      presentation.kind === "file" && "pb-(--main-file-bottom-inset)",
+                    )}
                     files={codeViewFiles}
                     pendingFiles={pendingFiles}
                     renderCodeViewFooter={

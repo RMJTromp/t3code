@@ -8,14 +8,12 @@ import {
   type CommandPaletteGroup,
   ITEM_ICON_CLASS,
 } from "~/components/CommandPalette.logic";
-import {
-  getProjectFilePickerMatches,
-  groupMatchRanges,
-} from "~/components/files/ProjectFilePicker.logic";
+import { getProjectFilePickerMatches } from "~/components/files/ProjectFilePicker.logic";
 import { useActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
 import { useTheme } from "~/hooks/useTheme";
 import { useProjectContentSearch, useProjectPathSearch } from "~/state/queries";
 
+import { InlineFileTitle } from "./InlineFileTitle";
 import { openFileForEditing } from "./openFile";
 import { selectSearchEverywhereTab, useSearchEverywhereTab } from "./state";
 
@@ -113,10 +111,7 @@ export function useSearchEverywhereAllGroups(query: string): AllTabGroups {
       kind: "action",
       value: `search-everywhere:file:${match.path}`,
       searchTerms: [match.name, match.path],
-      title: <Highlighted value={match.name} ranges={groupMatchRanges(match.nameMatchIndices)} />,
-      description: (
-        <Highlighted value={match.path} ranges={groupMatchRanges(match.pathMatchIndices)} />
-      ),
+      title: <InlineFileTitle name={match.name} path={match.path} />,
       icon: <PierreEntryIcon pathValue={match.path} kind="file" theme={resolvedTheme} />,
       run: async () => {
         openFileForEditing(target.threadRef, match.path);

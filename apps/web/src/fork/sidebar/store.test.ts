@@ -88,21 +88,28 @@ describe("opening a terminal", () => {
 });
 
 describe("toggleSidebarTerminals", () => {
-  it("opens the sidebar with a fresh terminal, then folds the terminals away", () => {
+  it("brings the terminals up from elsewhere, making one, and folds them only from inside", () => {
     const added: string[] = [];
     const addTerminal = () => {
       added.push("t1");
       useRightPanelStore.getState().openTerminal(ref, "t1");
     };
 
-    toggleSidebarTerminals(ref, addTerminal);
+    toggleSidebarTerminals(ref, addTerminal, false);
     expect(added).toEqual(["t1"]);
     expect(useRightPanelStore.getState().byThreadKey[key]?.isOpen).toBe(true);
-    expect(useSidebarLayout.getState().bottomCollapsed).toBe(false);
 
-    toggleSidebarTerminals(ref, addTerminal);
+    useRightPanelStore.getState().openBrowser(ref, "tab-1");
+    toggleSidebarTerminals(ref, addTerminal, false);
     expect(added).toEqual(["t1"]);
+    expect(useSidebarLayout.getState().bottomCollapsed).toBe(false);
+    expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("terminal:t1");
+
+    toggleSidebarTerminals(ref, addTerminal, true);
     expect(useSidebarLayout.getState().bottomCollapsed).toBe(true);
+
+    toggleSidebarTerminals(ref, addTerminal, false);
+    expect(useSidebarLayout.getState().bottomCollapsed).toBe(false);
   });
 });
 

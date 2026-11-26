@@ -1,14 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ContextMenuItem, EnvironmentId, ThreadId, Workspace } from "@t3tools/contracts";
-import {
-  ArchiveRestoreIcon,
-  FileDiffIcon,
-  FileIcon,
-  HistoryIcon,
-  MessageSquareIcon,
-  PlusIcon,
-} from "lucide-react";
+import { ArchiveRestoreIcon, HistoryIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -19,6 +12,7 @@ import {
   useState,
 } from "react";
 
+import { PierreEntryIcon } from "../../components/chat/PierreEntryIcon";
 import { Button } from "../../components/ui/button";
 import {
   Menu,
@@ -36,6 +30,7 @@ import {
   composerDraftHasUserContent,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import { useTheme } from "../../hooks/useTheme";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
@@ -137,12 +132,18 @@ function fileName(path: string): string {
 }
 
 function MainFileTab({ scope, file }: { scope: string; file: MainFile }) {
+  const { resolvedTheme } = useTheme();
   return (
     <ChatTab
       title={fileName(file.relativePath)}
       closeLabel={`Close ${fileName(file.relativePath)}`}
       icon={
-        file.kind === "diff" ? <FileDiffIcon className="size-3" /> : <FileIcon className="size-3" />
+        <PierreEntryIcon
+          pathValue={file.relativePath}
+          kind="file"
+          theme={resolvedTheme}
+          className="size-3"
+        />
       }
       working={false}
       marker={null}

@@ -37,7 +37,7 @@ export function MainFileView(props: {
   const { scope } = props;
   return (
     <div
-      className="relative flex min-h-0 flex-1 flex-col [&_.overflow-auto]:pb-(--main-file-bottom-inset)"
+      className="relative flex min-h-0 flex-1 flex-col [&_.file-preview-virtualizer]:pb-(--main-file-bottom-inset)"
       data-main-file-view
       style={{ "--main-file-bottom-inset": `${props.bottomInset + 32}px` } as CSSProperties}
     >

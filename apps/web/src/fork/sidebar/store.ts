@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { resolveStorage } from "~/lib/storage";
+import { focusTerminal } from "~/lib/terminalFocus";
 import {
   type RightPanelSurface,
   selectThreadRightPanelState,
@@ -109,20 +110,36 @@ export function toggleSidebarSection(section: "top" | "bottom") {
 }
 
 /**
- * Cmd+J: brings the terminals up in the sidebar, making one when there is none,
- * and folds them away again when they are already in view.
+ * Cmd+J: from outside the terminals, brings them up and puts the cursor in one,
+ * making one when there is none; from inside a terminal, folds them away.
  */
-export function toggleSidebarTerminals(ref: ScopedThreadRef, addTerminal: () => void) {
-  const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
-  const hasTerminal = panel.surfaces.some((surface) => surface.kind === "terminal");
-  const { bottomCollapsed } = useSidebarLayout.getState();
-  if (panel.isOpen && !bottomCollapsed && hasTerminal) {
+export function toggleSidebarTerminals(
+  ref: ScopedThreadRef,
+  addTerminal: () => void,
+  focusedInTerminals: boolean,
+): "folded" | "shown" {
+  const store = useRightPanelStore.getState();
+  const panel = selectThreadRightPanelState(store.byThreadKey, ref);
+  const { bottomCollapsed, lastTerminalByThread } = useSidebarLayout.getState();
+  if (focusedInTerminals && panel.isOpen && !bottomCollapsed) {
     useSidebarLayout.setState({ bottomCollapsed: true });
-    return;
+    return "folded";
   }
   useSidebarLayout.setState({ bottomCollapsed: false });
-  useRightPanelStore.getState().show(ref);
-  if (!hasTerminal) addTerminal();
+  store.show(ref);
+  const terminals = panel.surfaces.filter(
+    (surface): surface is TerminalSurface => surface.kind === "terminal",
+  );
+  const target =
+    terminals.find((surface) => surface.id === lastTerminalByThread[scopedThreadKey(ref)]) ??
+    terminals.at(-1);
+  if (!target) {
+    addTerminal();
+    return "shown";
+  }
+  store.activateSurface(ref, target.id);
+  focusTerminal(ref, target.activeTerminalId);
+  return "shown";
 }
 
 // Whatever the panel last brought forward picks that section's tab: a new terminal

@@ -316,13 +316,26 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     void launched.result;
   };
   const addTerminalSurfaceStable = useStableCallback(addTerminalSurface);
-  // fork:sidebar — Cmd+J brings up the sidebar's terminals instead of the drawer.
+  // fork:sidebar — Cmd+J goes to the sidebar's terminals, or folds them away from inside one.
   const toggleTerminalVisibility = () => {
     if (!activeThreadRef) return;
     if (!readEnvironmentScope(environmentId, AuthTerminalReadScope) && !hasTerminalWriteAccess()) {
       return;
     }
-    toggleSidebarTerminals(activeThreadRef, addTerminalSurface);
+    const focused = document.activeElement;
+    const result = toggleSidebarTerminals(
+      activeThreadRef,
+      addTerminalSurface,
+      focused instanceof Element && focused.closest("[data-sidebar-terminals]") !== null,
+    );
+    // The folded terminal drops focus; the chat box is where typing goes next.
+    if (result === "folded") {
+      requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>('[data-chat-composer-overlay] [contenteditable="true"]')
+          ?.focus();
+      });
+    }
   };
   const toggleTerminalVisibilityStable = useStableCallback(toggleTerminalVisibility);
   const splitPanelTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {

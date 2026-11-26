@@ -40,6 +40,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     archivedAt: null,
     lastTurnAt: null,
     behindBy: null,
+    behindRemoteBy: null,
     ...overrides,
   };
 }

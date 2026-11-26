@@ -8,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  GitCommandError,
   ProjectId,
   ThreadId,
   WorkspaceId,
@@ -288,7 +289,17 @@ function servicesLayer(fixture: Fixture) {
     }),
     Layer.mock(GitWorkflowService.GitWorkflowService)({
       remoteExists: () => Effect.succeed(false),
-      fetchRemote: () => Effect.void,
+      fetchRemote: (input) =>
+        Effect.sync(() => {
+          git(
+            input.cwd,
+            "fetch",
+            "--quiet",
+            "--",
+            input.remoteName,
+            ...(input.refName ? [input.refName] : []),
+          );
+        }).pipe(Effect.catchDefect(() => Effect.void)),
       // Stands in for the host checkout: the PR's head lands on its own branch.
       preparePullRequestThread: (input) =>
         Effect.sync(() => {
@@ -326,8 +337,17 @@ function servicesLayer(fixture: Fixture) {
       removeWorktree: (input) =>
         forkGuardWorktreeRemoval(input).pipe(
           Effect.andThen(
-            Effect.sync(() => {
-              git(input.cwd, "worktree", "remove", "--force", "--", input.path);
+            Effect.try({
+              try: () => {
+                git(input.cwd, "worktree", "remove", "--force", "--", input.path);
+              },
+              catch: (cause) =>
+                new GitCommandError({
+                  operation: "GitVcsDriver.removeWorktree",
+                  command: "git worktree remove",
+                  cwd: input.cwd,
+                  detail: String(cause),
+                }),
             }),
           ),
         ),
@@ -783,6 +803,74 @@ describe("WorkspaceService", () => {
     );
   });
 
+  it.live("archives a worktree git forgot after a removal that left files behind", () => {
+    const fixture = makeFixture();
+    const record = (name: string) => ({
+      workspace: {
+        id: WorkspaceId.make(`ws-${name}`),
+        projectId: fixture.projectId,
+        name,
+        worktreePath: NodePath.join(fixture.root, name),
+        branch: `fork/${name}`,
+        baseRef: "main",
+        status: "ready" as const,
+        pendingOperation: null,
+        error: null,
+        lastScript: null,
+        setupTerminal: null,
+        runningScripts: [],
+        setupPending: false,
+        checkout: { type: "new" as const, startFromOrigin: true },
+        createdAt: "2026-10-19T00:00:00.000Z",
+        archivedAt: null,
+        lastTurnAt: null,
+        behindBy: null,
+        behindRemoteBy: null,
+      },
+      archivedThreadIds: [],
+      log: "",
+    });
+    const oslo = NodePath.join(fixture.root, "oslo");
+    git(fixture.root, "worktree", "add", "-b", "fork/oslo", oslo, "main");
+    // Git unregisters the worktree even when a watcher keeps it from deleting every file.
+    NodeFS.rmSync(NodePath.join(fixture.root, ".git", "worktrees", "oslo"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(oslo, "written-by-a-watcher.log"), "late\n");
+    // A folder pointing at another repository's worktree is never this repository's to delete.
+    const lima = NodePath.join(fixture.root, "lima");
+    NodeFS.mkdirSync(lima);
+    const elsewhere = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-other-"));
+    NodeFS.writeFileSync(
+      NodePath.join(lima, ".git"),
+      `gitdir: ${NodePath.join(elsewhere, ".git", "worktrees", "lima")}\n`,
+    );
+
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(record("oslo"));
+      yield* store.save(record("lima"));
+      const service = yield* WorkspaceService.make;
+
+      yield* service.archive({ workspaceId: WorkspaceId.make("ws-oslo") });
+      yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === "ws-oslo" && workspace.status === "archived",
+      );
+      assert.isFalse(NodeFS.existsSync(oslo));
+      assert.include(git(fixture.root, "branch", "--list", "fork/oslo"), "fork/oslo");
+
+      yield* service.archive({ workspaceId: WorkspaceId.make("ws-lima") });
+      const failed = yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === "ws-lima" && workspace.status === "failed",
+      );
+      assert.include(failed.error ?? "", "is not a working tree");
+      assert.isTrue(NodeFS.existsSync(NodePath.join(lima, ".git")));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
   it.effect("turns operations a restart interrupted into explicit retries", () => {
     const fixture = makeFixture();
     return Effect.gen(function* () {
@@ -806,6 +894,7 @@ describe("WorkspaceService", () => {
         archivedAt: null,
         lastTurnAt: null,
         behindBy: null,
+        behindRemoteBy: null,
       };
       yield* store.save({ workspace: base, archivedThreadIds: [], log: "" });
       yield* store.save({
@@ -898,6 +987,7 @@ describe("WorkspaceService", () => {
           archivedAt: null,
           lastTurnAt: null,
           behindBy: null,
+          behindRemoteBy: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -952,6 +1042,7 @@ describe("WorkspaceService", () => {
         archivedAt: null,
         lastTurnAt: null,
         behindBy: null,
+        behindRemoteBy: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1074,6 +1165,7 @@ describe("WorkspaceService", () => {
         archivedAt: null,
         lastTurnAt: null,
         behindBy: null,
+        behindRemoteBy: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1115,6 +1207,94 @@ describe("WorkspaceService", () => {
     );
   });
 
+  it.effect("pulls what others pushed to the branch before merging the target branch", () => {
+    const fixture = makeFixture();
+    const commit = (cwd: string, file: string, text: string) => {
+      NodeFS.writeFileSync(NodePath.join(cwd, file), text);
+      git(cwd, "add", file);
+      git(cwd, "commit", "-m", `edit ${file}`);
+    };
+    const record = (name: string) => ({
+      workspace: {
+        id: WorkspaceId.make(`ws-${name}`),
+        projectId: fixture.projectId,
+        name,
+        worktreePath: NodePath.join(fixture.root, name),
+        branch: `fork/${name}`,
+        baseRef: "main",
+        status: "ready" as const,
+        pendingOperation: null,
+        error: null,
+        lastScript: null,
+        setupTerminal: null,
+        runningScripts: [],
+        setupPending: false,
+        checkout: { type: "new" as const, startFromOrigin: true },
+        createdAt: "2026-10-19T00:00:00.000Z",
+        archivedAt: null,
+        lastTurnAt: null,
+        behindBy: null,
+        behindRemoteBy: null,
+      },
+      archivedThreadIds: [],
+      log: "",
+    });
+    const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+    git(remote, "init", "--bare", "--initial-branch=main");
+    git(fixture.root, "remote", "add", "origin", remote);
+    git(fixture.root, "push", "origin", "main");
+    const oslo = NodePath.join(fixture.root, "oslo");
+    const lima = NodePath.join(fixture.root, "lima");
+    for (const [name, worktree] of [
+      ["oslo", oslo],
+      ["lima", lima],
+    ] as const) {
+      git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+      git(worktree, "push", "-u", "origin", "HEAD");
+    }
+    const teammate = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-teammate-"));
+    git(teammate, "clone", remote, ".");
+    git(teammate, "config", "user.email", "teammate@example.com");
+    git(teammate, "config", "user.name", "Teammate");
+    for (const name of ["oslo", "lima"]) {
+      git(teammate, "checkout", `fork/${name}`);
+      commit(teammate, "review.md", "teammate's fix\n");
+      git(teammate, "push", "origin", "HEAD");
+    }
+    commit(lima, "review.md", "my own fix\n");
+    commit(fixture.root, "notes.md", "release notes\n");
+    commit(fixture.root, "changelog.md", "changes\n");
+    git(fixture.root, "push", "origin", "main");
+
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(record("oslo"));
+      yield* store.save(record("lima"));
+      const service = yield* WorkspaceService.make;
+
+      const pulled = yield* service.updateFromBase(WorkspaceId.make("ws-oslo"));
+      assert.equal(pulled.outcome, "updated");
+      assert.equal(pulled.workspace.behindBy, 0);
+      assert.equal(pulled.workspace.behindRemoteBy, 0);
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(oslo, "review.md"), "utf8"),
+        "teammate's fix\n",
+      );
+      assert.isTrue(NodeFS.existsSync(NodePath.join(oslo, "notes.md")));
+
+      const conflicted = yield* service.updateFromBase(WorkspaceId.make("ws-lima"));
+      assert.equal(conflicted.outcome, "needs-agent");
+      assert.deepEqual(conflicted.mergeSource, { remote: "origin", branch: "fork/lima" });
+      assert.equal(conflicted.workspace.behindRemoteBy, 1);
+      assert.equal(conflicted.workspace.behindBy, 2);
+      assert.equal(git(lima, "status", "--porcelain"), "");
+      assert.isFalse(NodeFS.existsSync(NodePath.join(lima, "notes.md")));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
   it.effect(
     "keeps a ready, fully pushed pull request current, and hands conflicts to an agent once",
     () => {
@@ -1144,6 +1324,7 @@ describe("WorkspaceService", () => {
           archivedAt: null,
           lastTurnAt: null,
           behindBy: 2,
+          behindRemoteBy: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1324,6 +1505,7 @@ describe("WorkspaceService", () => {
               archivedAt: null,
               lastTurnAt: null,
               behindBy: null,
+              behindRemoteBy: null,
             },
             archivedThreadIds: [],
             log: "",
@@ -1407,6 +1589,7 @@ describe("WorkspaceService", () => {
           archivedAt: null,
           lastTurnAt: null,
           behindBy: 0,
+          behindRemoteBy: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1462,6 +1645,7 @@ describe("WorkspaceService", () => {
         archivedAt: null,
         lastTurnAt: null,
         behindBy: 0,
+        behindRemoteBy: null,
       },
       archivedThreadIds: [],
       log: "",

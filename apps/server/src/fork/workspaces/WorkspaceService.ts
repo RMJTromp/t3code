@@ -26,6 +26,7 @@ import {
   WORKSPACE_ARCHIVE_TERMINAL_ID,
   WORKSPACE_SETUP_TERMINAL_ID,
   workspaceMergePrompt,
+  type WorkspaceMergeSource,
   workspaceScriptTerminalId,
 } from "@t3tools/contracts";
 import { formatGeneratedBranchName } from "@t3tools/shared/git";
@@ -81,8 +82,9 @@ export class WorkspaceService extends Context.Service<
     /** Resumes whatever a restart or failure interrupted. */
     readonly retry: (workspaceId: WorkspaceId) => Effect.Effect<Workspace, WorkspaceError>;
     /**
-     * Merges origin's copy of the target, which follows an open pull request's base. A merge
-     * that conflicts is undone and handed to an agent in a new chat of the workspace.
+     * Pulls what others pushed to the branch, then merges origin's copy of the target, which
+     * follows an open pull request's base. A merge that conflicts is undone and handed to an
+     * agent in a new chat of the workspace.
      */
     readonly updateFromBase: (workspaceId: WorkspaceId) => Effect.Effect<
       {
@@ -90,6 +92,7 @@ export class WorkspaceService extends Context.Service<
         readonly outcome: WorkspaceUpdateOutcome;
         readonly pushed: boolean;
         readonly agentThreadId: ThreadId | null;
+        readonly mergeSource: WorkspaceMergeSource | null;
       },
       WorkspaceError
     >;
@@ -627,32 +630,84 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  const countCommits = (cwd: string, range: ReadonlyArray<string>) =>
+    runGit(cwd, ["rev-list", "--count", ...range]).pipe(
+      Effect.map((result) => {
+        const count = Number.parseInt(result.stdout, 10);
+        return result.ok && Number.isSafeInteger(count) ? count : null;
+      }),
+    );
+
   /** Commits on origin's copy of the target branch that the branch lacks; null when unknown. */
   const countBehind = (workspace: Workspace) =>
     workspace.baseRef === null
       ? Effect.succeed(null)
-      : runGit(workspace.worktreePath, [
-          "rev-list",
-          "--count",
-          `HEAD..refs/remotes/origin/${workspace.baseRef}`,
-        ]).pipe(
-          Effect.map((result) => {
-            const count = Number.parseInt(result.stdout, 10);
-            return result.ok && Number.isSafeInteger(count) ? count : null;
-          }),
-        );
+      : countCommits(workspace.worktreePath, [`HEAD..refs/remotes/origin/${workspace.baseRef}`]);
+
+  /** Origin's branch of the same name, else the upstream a fork's pull request tracks. */
+  const ownRemoteOf = Effect.fn("WorkspaceService.ownRemoteOf")(function* (cwd: string) {
+    const branch = yield* runGit(cwd, ["symbolic-ref", "--short", "HEAD"]);
+    if (!branch.ok) return null;
+    const onOrigin = yield* runGit(cwd, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `refs/remotes/origin/${branch.stdout}`,
+    ]);
+    if (onOrigin.ok) return { remote: "origin", branch: branch.stdout };
+    const remote = yield* runGit(cwd, ["config", `branch.${branch.stdout}.remote`]);
+    const merge = yield* runGit(cwd, ["config", `branch.${branch.stdout}.merge`]);
+    if (!remote.ok || remote.stdout === "." || !merge.stdout.startsWith("refs/heads/")) return null;
+    return { remote: remote.stdout, branch: merge.stdout.slice("refs/heads/".length) };
+  });
+
+  const remoteRefOf = (source: WorkspaceMergeSource) =>
+    `refs/remotes/${source.remote}/${source.branch}`;
+
+  /** Commits someone else pushed to the branch, other than ones the target branch brings. */
+  const countBehindRemote = Effect.fn("WorkspaceService.countBehindRemote")(function* (
+    workspace: Workspace,
+  ) {
+    const source = yield* ownRemoteOf(workspace.worktreePath);
+    if (source === null) return null;
+    return yield* countCommits(workspace.worktreePath, [
+      `HEAD..${remoteRefOf(source)}`,
+      ...(workspace.baseRef === null ? [] : [`^refs/remotes/origin/${workspace.baseRef}`]),
+    ]);
+  });
+
+  const countAllBehind = (workspace: Workspace) =>
+    Effect.all({ behindBy: countBehind(workspace), behindRemoteBy: countBehindRemote(workspace) });
 
   const refreshBehind = Effect.fn("WorkspaceService.refreshBehind")(function* (
     workspaceId: WorkspaceId,
   ) {
     const record = records.get(workspaceId);
     if (record === undefined || record.workspace.status !== "ready") return;
-    const behindBy = yield* countBehind(record.workspace);
-    if (behindBy === record.workspace.behindBy) return;
+    const counts = yield* countAllBehind(record.workspace);
+    if (
+      counts.behindBy === record.workspace.behindBy &&
+      counts.behindRemoteBy === record.workspace.behindRemoteBy
+    ) {
+      return;
+    }
     yield* update(workspaceId, (current) => ({
       ...current,
-      workspace: { ...current.workspace, behindBy },
+      workspace: { ...current.workspace, ...counts },
     }));
+  });
+
+  const fetchOwnRemote = Effect.fn("WorkspaceService.fetchOwnRemote")(function* (
+    workspace: Workspace,
+  ) {
+    const source = yield* ownRemoteOf(workspace.worktreePath);
+    if (source === null) return null;
+    yield* git.fetchRemote({
+      cwd: workspace.worktreePath,
+      remoteName: source.remote,
+      refName: source.branch,
+    });
+    return source;
   });
 
   const fetchBase = (projectId: ProjectId, baseRef: string) =>
@@ -676,6 +731,9 @@ export const make = Effect.gen(function* () {
         ({ projectId, baseRef }) => fetchBase(projectId, baseRef).pipe(Effect.ignore),
         { discard: true },
       );
+      yield* Effect.forEach(live, (workspace) => fetchOwnRemote(workspace).pipe(Effect.ignore), {
+        discard: true,
+      });
     }
     yield* Effect.forEach(live, (workspace) => refreshBehind(workspace.id).pipe(Effect.ignore), {
       discard: true,
@@ -710,17 +768,25 @@ export const make = Effect.gen(function* () {
     if (baseRef === workspace.baseRef) return workspace;
     yield* fetchBase(workspace.projectId, baseRef).pipe(Effect.ignore);
     behindSince.delete(workspace.id);
-    const behindBy = yield* countBehind({ ...workspace, baseRef });
+    const counts = yield* countAllBehind({ ...workspace, baseRef });
     appendLog(workspace.id, `Its pull request targets ${baseRef}, so the workspace does too.\n`);
     return yield* update(workspace.id, (current) => ({
       ...current,
-      workspace: { ...current.workspace, baseRef, behindBy },
+      workspace: { ...current.workspace, baseRef, ...counts },
     }));
   });
 
+  /** A merge, not a rebase: the branch may already be pushed or have a pull request. */
+  const mergeIn = (cwd: string, source: WorkspaceMergeSource) =>
+    runGit(cwd, ["merge", "--no-edit", remoteRefOf(source)]).pipe(
+      Effect.tap((merged) => (merged.ok ? Effect.void : runGit(cwd, ["merge", "--abort"]))),
+      Effect.map((merged) => merged.ok),
+    );
+
   /**
-   * Pushes the merge when the pull request is open and the merge is all there is to push, so
-   * a merge never publishes work in progress.
+   * Pulls what others pushed to the branch, then merges the target branch. Pushes the merge
+   * when the pull request is open and the merges are all there is to push, so a merge never
+   * publishes work in progress.
    */
   const updateFromBase = (workspaceId: WorkspaceId, options: { readonly fresh: boolean }) =>
     locked(
@@ -746,28 +812,34 @@ export const make = Effect.gen(function* () {
         yield* fetchBase(workspace.projectId, baseRef).pipe(
           Effect.mapError(gitFailure(`Could not fetch origin/${baseRef}`)),
         );
-        const behindBy = yield* countBehind(workspace);
+        const ownRemote = yield* fetchOwnRemote(workspace).pipe(
+          Effect.mapError(gitFailure("Could not fetch the branch's remote")),
+        );
+        const { behindBy, behindRemoteBy } = yield* countAllBehind(workspace);
         if (behindBy === null) {
           return yield* workspaceError("git-failed", `origin/${baseRef} could not be read.`);
         }
+        const base: WorkspaceMergeSource = { remote: "origin", branch: baseRef };
+        const sources = [
+          ...(ownRemote !== null && (behindRemoteBy ?? 0) > 0 ? [ownRemote] : []),
+          ...(behindBy > 0 ? [base] : []),
+        ];
         let outcome: WorkspaceUpdateOutcome = "up-to-date";
         let push = false;
-        if (behindBy > 0) {
+        let conflicting: WorkspaceMergeSource | null = null;
+        if (sources.length > 0) {
           const cwd = workspace.worktreePath;
           const status = yield* runGit(cwd, ["status", "--porcelain"]);
           push =
             isOpen(pr) && status.ok && status.stdout === "" && !(yield* hasUnpushedCommits(cwd));
-          // A merge, not a rebase: the branch may already be pushed or have a pull request.
-          const merged = yield* runGit(workspace.worktreePath, [
-            "merge",
-            "--no-edit",
-            `refs/remotes/origin/${baseRef}`,
-          ]);
-          if (merged.ok) {
-            outcome = "updated";
-          } else {
-            yield* runGit(workspace.worktreePath, ["merge", "--abort"]);
+          for (const source of sources) {
+            if (yield* mergeIn(cwd, source)) {
+              outcome = "updated";
+              continue;
+            }
             outcome = "needs-agent";
+            conflicting = source;
+            break;
           }
         }
         const pushed = outcome === "updated" && push && (yield* pushBranch(workspace));
@@ -776,14 +848,14 @@ export const make = Effect.gen(function* () {
             workspaceId,
           });
         }
-        const after = yield* countBehind(workspace);
+        const after = yield* countAllBehind(workspace);
         const updated = yield* update(workspaceId, (record) => ({
           ...record,
-          workspace: { ...record.workspace, behindBy: after },
+          workspace: { ...record.workspace, ...after },
         }));
         const agentThreadId =
-          outcome === "needs-agent"
-            ? yield* launchMergeAgent(workspace, baseRef, members, push).pipe(
+          conflicting !== null
+            ? yield* launchMergeAgent(workspace, conflicting, members, push).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logWarning("workspace merge agent not started", {
                     workspaceId,
@@ -792,7 +864,7 @@ export const make = Effect.gen(function* () {
                 ),
               )
             : null;
-        return { workspace: updated, outcome, pushed, agentThreadId };
+        return { workspace: updated, outcome, pushed, agentThreadId, mergeSource: conflicting };
       }),
     );
 
@@ -891,7 +963,7 @@ export const make = Effect.gen(function* () {
 
   const launchMergeAgent = Effect.fn("WorkspaceService.launchMergeAgent")(function* (
     workspace: Workspace,
-    baseRef: string,
+    source: WorkspaceMergeSource,
     members: ReadonlyArray<OrchestrationV2ThreadShell>,
     push: boolean,
   ) {
@@ -915,7 +987,7 @@ export const make = Effect.gen(function* () {
     const launched = yield* threadLaunch.launch({
       commandId: CommandId.make(`fork-merge-agent:${workspace.id}:${yield* newId}`),
       projectId: workspace.projectId,
-      title: `Merge origin/${baseRef}`,
+      title: `Merge ${source.remote}/${source.branch}`,
       modelSelection: latest.modelSelection,
       runtimeMode: latest.runtimeMode,
       interactionMode: "default",
@@ -924,7 +996,7 @@ export const make = Effect.gen(function* () {
         worktreePath: workspace.worktreePath,
         ...(workspace.branch === null ? {} : { branch: workspace.branch }),
       },
-      initialMessage: { text: workspaceMergePrompt(baseRef, { push }), attachments: [] },
+      initialMessage: { text: workspaceMergePrompt(source, { push }), attachments: [] },
       createdBy: "system",
       creationSource: "server",
     });
@@ -960,6 +1032,8 @@ export const make = Effect.gen(function* () {
     const status = yield* runGit(cwd, ["status", "--porcelain"]);
     if (!status.ok || status.stdout !== "") return;
     if (yield* hasUnpushedCommits(cwd)) return;
+    // Someone else pushed to the branch; pulling that in is the user's call.
+    if (((yield* countBehindRemote(workspace)) ?? 0) > 0) return;
     const readyForReview = (pr: Option.Option<GhPullRequestState>) =>
       Option.exists(pr, ({ state, isDraft }) => state === "OPEN" && !isDraft);
     if (!readyForReview(yield* recentPullRequestOf(workspace))) return;
@@ -1362,6 +1436,7 @@ export const make = Effect.gen(function* () {
           archivedAt: null,
           lastTurnAt: null,
           behindBy: null,
+          behindRemoteBy: null,
         };
         yield* put({ workspace, archivedThreadIds: [], log: "" });
         yield* fork(workspace.id, "Creating the workspace", provision(workspace.id));
@@ -1404,6 +1479,49 @@ export const make = Effect.gen(function* () {
         isWorkspaceError(cause) ? cause : workspaceError("persistence-failed", describe(cause)),
       ),
     );
+  });
+
+  /**
+   * Git unregisters a worktree even when it fails to delete every file, so a removal that
+   * a running watcher interrupted leaves a folder whose `.git` names an admin directory of
+   * this repository that is gone. Git then refuses to touch it again.
+   */
+  const isForgottenWorktree = Effect.fn("WorkspaceService.isForgottenWorktree")(function* (
+    repoRoot: string,
+    worktreePath: string,
+  ) {
+    const gitFile = yield* fileSystem
+      .readFileString(path.join(worktreePath, ".git"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const gitDir = /^gitdir: (.+)$/m.exec(gitFile)?.[1]?.trim();
+    if (gitDir === undefined) return false;
+    const adminDir = path.resolve(worktreePath, gitDir);
+    if (yield* exists(adminDir)) return false;
+    const commonDir = yield* runGit(repoRoot, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]);
+    if (!commonDir.ok) return false;
+    const realPath = (target: string) =>
+      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+    return (
+      (yield* realPath(path.dirname(adminDir))) ===
+      (yield* realPath(path.join(commonDir.stdout, "worktrees")))
+    );
+  });
+
+  const removeForgottenWorktree = Effect.fn("WorkspaceService.removeForgottenWorktree")(function* (
+    workspaceId: WorkspaceId,
+    repoRoot: string,
+    workspace: Workspace,
+  ) {
+    appendLog(
+      workspaceId,
+      "Git no longer tracks this worktree, so its leftover folder is deleted directly.\n",
+    );
+    yield* fileSystem.remove(workspace.worktreePath, { recursive: true });
+    yield* runGit(repoRoot, ["worktree", "prune"]);
   });
 
   const teardown = Effect.fn("WorkspaceService.teardown")(function* (
@@ -1451,11 +1569,22 @@ export const make = Effect.gen(function* () {
       appendLog(workspaceId, `Removing ${workspace.worktreePath}…\n`);
       yield* withWorkspaceLease(
         workspace.worktreePath,
-        git.removeWorktree({
-          cwd: project.workspaceRoot,
-          path: workspace.worktreePath,
-          force: true,
-        }),
+        git
+          .removeWorktree({
+            cwd: project.workspaceRoot,
+            path: workspace.worktreePath,
+            force: true,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.gen(function* () {
+                if (!(yield* isForgottenWorktree(project.workspaceRoot, workspace.worktreePath))) {
+                  return yield* error;
+                }
+                yield* removeForgottenWorktree(workspaceId, project.workspaceRoot, workspace);
+              }),
+            ),
+          ),
       ).pipe(Effect.mapError(gitFailure("Could not remove the worktree")));
     }
     yield* terminals.close({ threadId: workspaceTerminalThread(workspaceId) }).pipe(Effect.ignore);

@@ -25,8 +25,8 @@ const asWorkspaceError = (cause: unknown): WorkspaceError | null =>
     : null;
 
 /**
- * Merges origin's latest target branch into the workspace. A merge that conflicts is undone on
- * the server and handed to an agent in a new chat of the workspace.
+ * Pulls what others pushed to the branch, then merges origin's latest target branch. A merge
+ * that conflicts is undone on the server and handed to an agent in a new chat of the workspace.
  */
 function useUpdateFromBase() {
   const command = useAtomCommand(forkWorkspaceEnvironment.command, { reportFailure: false });
@@ -54,19 +54,28 @@ function useUpdateFromBase() {
       return;
     }
     if (result.value.update === "updated") {
+      const pulled = (workspace.behindRemoteBy ?? 0) > 0;
+      const merged = (workspace.behindBy ?? 0) > 0;
       toastManager.add({
         type: "success",
-        title: `Merged origin/${baseRef} into ${workspace.name}`,
+        title:
+          pulled && merged
+            ? `Pulled ${workspace.name} and merged origin/${baseRef} into it`
+            : pulled
+              ? `Pulled the latest ${workspace.name}`
+              : `Merged origin/${baseRef} into ${workspace.name}`,
         ...(result.value.pushed === true ? { description: "Pushed to its pull request." } : {}),
       });
       return;
     }
+    const source = result.value.mergeSource ?? { remote: "origin", branch: baseRef };
+    const sourceRef = `${source.remote}/${source.branch}`;
     const agentThreadId = result.value.agentThreadId;
     if (agentThreadId !== undefined) {
       await openThread(environmentId, agentThreadId);
       toastManager.add({
         type: "info",
-        title: `origin/${baseRef} conflicts with ${workspace.name}`,
+        title: `${sourceRef} conflicts with ${workspace.name}`,
         description: "An agent is merging it in a new chat.",
       });
       return;
@@ -76,16 +85,32 @@ function useUpdateFromBase() {
     if (opened === null) return;
     useComposerDraftStore
       .getState()
-      .setPrompt(opened.draftId, workspaceMergePrompt(baseRef, { push: false }));
+      .setPrompt(opened.draftId, workspaceMergePrompt(source, { push: false }));
     toastManager.add({
       type: "info",
-      title: `origin/${baseRef} conflicts with ${workspace.name}`,
+      title: `${sourceRef} conflicts with ${workspace.name}`,
       description: "Send the prompt in the new chat to have an agent merge it.",
     });
   };
 }
 
-/** Shows how far the branch trails origin's target branch; a click merges it in. */
+const commits = (count: number) => `${count} ${count === 1 ? "commit" : "commits"}`;
+
+/** What the branch lacks from its own remote and from origin's target branch. */
+function behindLabel(workspace: Workspace): string | null {
+  const remote = workspace.behindRemoteBy ?? 0;
+  const base = workspace.behindBy ?? 0;
+  const parts = [
+    ...(remote > 0 ? [`${commits(remote)} pushed to this branch by someone else`] : []),
+    ...(base > 0 ? [`${commits(base)} new on origin/${workspace.baseRef}`] : []),
+  ];
+  if (parts.length === 0) return null;
+  const action =
+    remote > 0 && base > 0 ? "pull and merge them in" : remote > 0 ? "pull them" : "merge them in";
+  return `${parts.join(", ")}. Click to ${action}.`;
+}
+
+/** Shows how far the branch trails its own remote and origin's target branch; a click updates it. */
 export function UpdateFromBaseButton({
   environmentId,
   workspace,
@@ -95,9 +120,9 @@ export function UpdateFromBaseButton({
 }) {
   const updateFromBase = useUpdateFromBase();
   const [updating, setUpdating] = useState(false);
-  const behindBy = workspace.behindBy ?? 0;
-  if (behindBy === 0 || workspace.status !== "ready") return null;
-  const label = `${behindBy} ${behindBy === 1 ? "commit" : "commits"} behind origin/${workspace.baseRef}. Click to merge them in.`;
+  const behindBy = (workspace.behindBy ?? 0) + (workspace.behindRemoteBy ?? 0);
+  const label = behindLabel(workspace);
+  if (label === null || workspace.status !== "ready") return null;
   return (
     <Tooltip>
       <TooltipTrigger

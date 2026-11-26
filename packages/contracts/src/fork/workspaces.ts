@@ -119,8 +119,20 @@ export const Workspace = Schema.Struct({
   lastTurnAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Commits on origin's copy of `baseRef` that the branch lacks; null until first counted. */
   behindBy: Schema.NullOr(Schema.Int).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /**
+   * Commits pushed to the branch's own remote that it lacks, leaving out those already on
+   * `baseRef`, so adding `behindBy` never counts a commit twice; null until first counted.
+   */
+  behindRemoteBy: Schema.NullOr(Schema.Int).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type Workspace = typeof Workspace.Type;
+
+/** A branch on a remote that a workspace merges in. */
+export const WorkspaceMergeSource = Schema.Struct({
+  remote: TrimmedNonEmptyString,
+  branch: TrimmedNonEmptyString,
+});
+export type WorkspaceMergeSource = typeof WorkspaceMergeSource.Type;
 
 /** The first event carries the whole retained log, later ones only what was appended. */
 export const WorkspaceLogEvent = Schema.Union([
@@ -248,6 +260,8 @@ export const WorkspaceCommandResult = Schema.Struct({
   pushed: Schema.optional(Schema.Boolean),
   /** The chat an agent resolves a `needs-agent` merge in. */
   agentThreadId: Schema.optional(ThreadId),
+  /** What the `needs-agent` merge was bringing in. */
+  mergeSource: Schema.optional(WorkspaceMergeSource),
   issues: Schema.optional(Schema.Array(WorkspaceIssue)),
   pullRequests: Schema.optional(Schema.Array(WorkspacePullRequest)),
 });
@@ -345,10 +359,14 @@ export function isWorkspaceScriptTerminalId(terminalId: string): boolean {
   );
 }
 
-/** What a merge agent is told when origin's target branch conflicts with the workspace. */
-export function workspaceMergePrompt(baseRef: string, options: { readonly push: boolean }): string {
+/** What a merge agent is told when the target branch, or the branch's own remote, conflicts. */
+export function workspaceMergePrompt(
+  source: WorkspaceMergeSource,
+  options: { readonly push: boolean },
+): string {
+  const ref = `${source.remote}/${source.branch}`;
   return [
-    `Merge the latest \`origin/${baseRef}\` into this branch: run \`git fetch origin ${baseRef}\`, then \`git merge origin/${baseRef}\`.`,
+    `Merge the latest \`${ref}\` into this branch: run \`git fetch ${source.remote} ${source.branch}\`, then \`git merge ${ref}\`.`,
     "Resolve every conflict so both sides' changes keep working, and keep any uncommitted work.",
     options.push
       ? "Run the checks that cover the conflicted files, commit the merge, then push the branch so its pull request updates."

@@ -662,6 +662,12 @@ function isUnbornHeadStderr(stderr: string): boolean {
 }
 
 // Git reports missing worktree registrations and registered-but-deleted paths differently.
+// fork:worktree-remove
+function gitStderrReason(summary: string, stderr: string): string {
+  const reason = stderr.trim().split("\n")[0]?.trim() ?? "";
+  return reason.length === 0 ? summary : `${summary}: ${reason.slice(0, 300)}`;
+}
+
 function isMissingWorktreeStderr(stderr: string): boolean {
   const normalized = stderr.toLowerCase();
   return (
@@ -7453,7 +7459,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         cwd: input.cwd,
         args: result.args,
       }),
-      detail: "git worktree remove failed",
+      detail: gitStderrReason("git worktree remove failed", result.stderr), // fork:worktree-remove
       ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
       stdoutLength: result.stdout.length,
       stderrLength: result.stderr.length,

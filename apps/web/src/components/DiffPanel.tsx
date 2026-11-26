@@ -49,6 +49,7 @@ import {
   useDiffPanelStore,
 } from "../diffPanelStore";
 import { useForkDiffFolds } from "../fork/diff/diffDefaults"; // fork:diff-defaults
+import { useThrottledRevision } from "../fork/diff/useThrottledRevision"; // fork:diff-refresh
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { useHideTestFiles } from "./diffs/useHideTestFiles";
@@ -484,6 +485,10 @@ export default function DiffPanel({
   const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
   // Read under the workspace mutation id, so each mutation refetches the diff; the panel stays
   // mounted while hidden, so a mutation made then is already reflected when it shows.
+  const diffRevision = useThrottledRevision(
+    canRefreshGitDiff ? workspaceMutationId : undefined,
+    `${routeThreadRef?.environmentId ?? ""}:${routeThreadRef?.threadId ?? ""}:${gitCwd ?? ""}`,
+  ); // fork:diff-refresh
   const branchDiffPreviewAtom =
     branchDiffPreviewInput && activeThread
       ? revisionedQuery(
@@ -491,7 +496,7 @@ export default function DiffPanel({
             environmentId: activeThread.environmentId,
             input: branchDiffPreviewInput,
           }),
-          canRefreshGitDiff ? workspaceMutationId : undefined,
+          diffRevision, // fork:diff-refresh
         )
       : null;
   const branchDiffPreview = useEnvironmentQuery(branchDiffPreviewAtom, messages);
@@ -570,7 +575,12 @@ export default function DiffPanel({
     void openLink(url, { event });
   };
   const refreshPreviewQuery = branchDiffPreview.refresh;
-  const refreshDiffFromUserAction = refreshPreviewQuery;
+  // fork:diff-refresh
+  const [userRefresh, setUserRefresh] = useState<"requested" | "running" | null>(null);
+  const refreshDiffFromUserAction = () => {
+    setUserRefresh("requested");
+    refreshPreviewQuery();
+  };
 
   const threadFolderName = activeProject?.title ?? gt("Project folder");
   const preview = branchDiffPreview.data;
@@ -768,6 +778,15 @@ export default function DiffPanel({
   );
 
   const isRefreshingDiff = branchDiffPreview.isPending || areFilePatchesPending;
+  // fork:diff-refresh
+  const nextUserRefresh =
+    userRefresh === "requested" && isRefreshingDiff
+      ? "running"
+      : userRefresh === "running" && !isRefreshingDiff
+        ? null
+        : userRefresh;
+  if (nextUserRefresh !== userRefresh) setUserRefresh(nextUserRefresh);
+  const showRefreshing = nextUserRefresh !== null;
   const pathOccurrences = new Map<string, number>();
   const renderableFileEntries = buildFileDiffEntries(renderableFiles).map((entry) => {
     if (!isGitSelection) return entry;
@@ -1435,13 +1454,13 @@ export default function DiffPanel({
                 type="button"
                 size="icon-sm"
                 variant="ghost"
-                aria-label={isRefreshingDiff ? gt("Refreshing diff") : gt("Refresh diff")}
+                aria-label={showRefreshing ? gt("Refreshing diff") : gt("Refresh diff")}
                 onClick={refreshDiffFromUserAction}
               />
             }
-            label={isRefreshingDiff ? gt("Refreshing diff…") : gt("Refresh diff")}
+            label={showRefreshing ? gt("Refreshing diff…") : gt("Refresh diff")}
           >
-            <RefreshIcon size="sm" refreshing={isRefreshingDiff} />
+            <RefreshIcon size="sm" refreshing={showRefreshing} />
           </SharedTooltipTrigger>
         )}
         {diffFileKeys.length > 0 && presentation.kind === "full" /* fork:main-file */ && (

@@ -10,10 +10,13 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { makeAgentContext } from "../fork/agentContext/agentContext.ts"; // fork:agent-context
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -135,11 +138,14 @@ export const layerFromProjectStore: Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
+  | FileSystem.FileSystem
+  | Path.Path
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+    const agentContext = yield* makeAgentContext; // fork:agent-context
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
@@ -177,6 +183,16 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        // fork:agent-context — a worktree thread reads its project only to find the notes folder.
+        const projectRoot =
+          input.thread.worktreePath === null
+            ? cwd
+            : yield* projects.get(input.thread.projectId).pipe(
+                Effect.map(
+                  Option.match({ onNone: () => null, onSome: (found) => found.workspaceRoot }),
+                ),
+                Effect.orElseSucceed(() => null),
+              );
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({
@@ -190,12 +206,19 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        // fork:agent-context
+        const contextWorkspace = agentContext.withAgentContext({
+          workspace,
+          cwd,
+          notesDir: projectRoot === null ? null : yield* agentContext.prepareNotesDir(projectRoot),
+          assignedWorktree: input.thread.worktreePath !== null,
+        });
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(contextWorkspace === undefined ? {} : { workspace: contextWorkspace }),
         });
       }),
     });

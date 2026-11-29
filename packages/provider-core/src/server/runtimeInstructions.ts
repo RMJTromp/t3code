@@ -1,5 +1,6 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 
+import { buildAgentContextInstructions } from "./fork/agentContext.ts"; // fork:agent-context
 import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
 
 /** None while agent feedback is off, so users who never opt in pay no context for it. */
@@ -78,6 +79,20 @@ const folderPath = (value: string) =>
 export function buildWorkspaceInstructions(
   runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
 ): string {
+  // fork:agent-context
+  const context = buildAgentContextInstructions({
+    cwd: runtimePolicy.cwd,
+    notesDir: runtimePolicy.workspace?.notesDir,
+    assignedWorktree: runtimePolicy.workspace?.assignedWorktree,
+  });
+  const folders = buildFolderInstructions(runtimePolicy, byteLength(context));
+  return [folders, context].filter((block) => block !== "").join("\n\n");
+}
+
+function buildFolderInstructions(
+  runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
+  reservedBytes: number,
+): string {
   const workspace = runtimePolicy.workspace;
   if (workspace === undefined || workspace.folders.length === 0) return "";
   const head = [
@@ -93,7 +108,11 @@ export function buildWorkspaceInstructions(
       `- ${folderLabel(folder.name)} (${folder.isGitRepository ? "Git repository" : "folder"}): ${folderPath(folder.path)}`,
   );
   // Reserve room for the line that counts folders left out.
-  let budget = WORKSPACE_INSTRUCTIONS_MAX_BYTES - byteLength([...head, ...tail].join("\n")) - 32;
+  let budget =
+    WORKSPACE_INSTRUCTIONS_MAX_BYTES -
+    reservedBytes -
+    byteLength([...head, ...tail].join("\n")) -
+    32;
   const shown: Array<string> = [];
   for (const entry of entries) {
     budget -= byteLength(entry) + 1;

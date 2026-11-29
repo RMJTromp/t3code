@@ -102,6 +102,7 @@ const layerWithPolicy = (
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({}, policy)),
+    Layer.provide(NodeServices.layer),
     Layer.provide(layerWorkspaceFolders),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -215,7 +216,11 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
         policy.resolve({ thread: makeThread({ now, worktreePath }), modelSelection });
 
       assert.deepEqual((yield* resolve(null)).workspace, trackedWorkspace);
-      assert.notProperty(yield* resolve("/work"), "workspace");
+      assert.deepEqual((yield* resolve("/work")).workspace, {
+        folders: [],
+        extraRoots: [],
+        assignedWorktree: true,
+      });
     }),
   );
 });

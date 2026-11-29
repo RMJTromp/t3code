@@ -369,6 +369,7 @@ describe("Grok launch permission mode", () => {
         Effect.provide(
           RuntimePolicy.layerFromProjectStore.pipe(
             Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(NodeServices.layer),
             Layer.provide(
               Layer.mock(WorkspaceFolders.WorkspaceFolders)({
                 forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
@@ -376,7 +377,7 @@ describe("Grok launch permission mode", () => {
             ),
             Layer.provide(
               Layer.mock(ProjectStore.ProjectStoreV2)({
-                get: () => Effect.die("the thread has a worktree"),
+                get: () => Effect.succeedNone,
               }),
             ),
             Layer.provide(

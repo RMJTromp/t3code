@@ -57,7 +57,6 @@
       "entry": [
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
-        "src/process-launcher.ts!",
         "scripts/cli.ts",
         "scripts/fetch-expo-schema.ts",
         "scripts/probe-claude-fork-local-rollback-replay.ts",
@@ -109,6 +108,7 @@
       // fork:sidebar — terminals live in the sidebar, so the drawer has no importer; it
       // stays so upstream changes to it still merge.
       "entry": [
+        "src/epubPreviewMain.tsx!",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
         "src/components/chat/ChatTerminalDrawers.tsx",

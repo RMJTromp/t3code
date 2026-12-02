@@ -9,6 +9,7 @@ import type {
 import { deriveLocalBranchNameFromRemoteRef } from "@t3tools/shared/git";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { useMessages } from "gt-react";
 import { ChevronDownIcon, FolderPlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -165,6 +166,7 @@ function ProjectComposer({
   onProjectChange: (project: Project) => void;
   onCreated: () => void;
 }) {
+  const m = useMessages();
   const { environmentId } = project;
   const settings = useEnvironmentSettings(environmentId);
   const providers = useEnvironmentProviders().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
@@ -382,7 +384,7 @@ function ProjectComposer({
         >
           <SelectTrigger size="compact" variant="ghost" aria-label="Access">
             <ModeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <SelectValue>{runtimeModeConfig[runtimeMode].label}</SelectValue>
+            <SelectValue>{m(runtimeModeConfig[runtimeMode].label)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="start" alignItemWithTrigger={false}>
             {modes.map((mode) => {
@@ -393,7 +395,7 @@ function ProjectComposer({
                   <div className="grid gap-0.5">
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                      {option.label}
+                      {m(option.label)}
                     </span>
                     <span className="text-xs leading-4 text-muted-foreground">
                       {option.description}

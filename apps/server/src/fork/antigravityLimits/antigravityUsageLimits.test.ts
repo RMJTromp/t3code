@@ -1,6 +1,6 @@
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@effect/vitest";
 
 import { parseAntigravityUsageOutput } from "./antigravityUsageLimits.ts";
 

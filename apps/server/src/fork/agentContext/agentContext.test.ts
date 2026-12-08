@@ -13,11 +13,8 @@ import { makeAgentContext } from "./agentContext.ts";
 const git = (cwd: string, ...args: string[]) =>
   NodeChildProcess.execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
-const isIgnored = (cwd: string, file: string) =>
-  NodeChildProcess.spawnSync("git", ["check-ignore", "-q", file], { cwd }).status === 0;
-
 describe("agent context", () => {
-  it.effect("keeps the project's notes out of git in its checkout and every worktree", () =>
+  it.effect("gives each worktree its own notes, kept out of git", () =>
     Effect.gen(function* () {
       const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-notes-"));
       git(root, "init", "--initial-branch=main");
@@ -36,29 +33,16 @@ describe("agent context", () => {
       git(root, "worktree", "add", "-b", "oslo", worktree);
       const context = yield* makeAgentContext;
 
-      const notesDir = yield* context.prepareNotesDir(root);
-      yield* context.prepareNotesDir(root);
-      assert.equal(notesDir, NodePath.join(root, ".context"));
-      NodeFS.writeFileSync(NodePath.join(root, ".context", "memory.md"), "remember");
+      const worktreeNotes = yield* context.prepareNotesDir(worktree);
+      const checkoutNotes = yield* context.prepareNotesDir(root);
+      assert.equal(worktreeNotes, NodePath.join(worktree, ".context"));
+      assert.equal(checkoutNotes, NodePath.join(root, ".context"));
+      NodeFS.writeFileSync(NodePath.join(worktree, ".context", "plan.md"), "oslo plan");
+      assert.equal(git(worktree, "status", "--porcelain"), "");
       assert.equal(git(root, "status", "--porcelain"), "");
-      assert.isTrue(isIgnored(worktree, ".context/memory.md"));
+      assert.deepEqual(NodeFS.readdirSync(NodePath.join(root, ".context")), []);
       const exclude = NodeFS.readFileSync(NodePath.join(root, ".git", "info", "exclude"), "utf8");
       assert.equal(exclude.split("\n").filter((line) => line === ".context/").length, 1);
-
-      const inWorktree = context.withAgentContext({
-        workspace: undefined,
-        cwd: worktree,
-        notesDir,
-        assignedWorktree: true,
-      });
-      assert.deepEqual(inWorktree?.extraRoots, [NodePath.join(root, ".context")]);
-      const inCheckout = context.withAgentContext({
-        workspace: undefined,
-        cwd: root,
-        notesDir,
-        assignedWorktree: false,
-      });
-      assert.deepEqual(inCheckout?.extraRoots, []);
       assert.isNull(yield* context.prepareNotesDir(NodePath.join(root, "missing")));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

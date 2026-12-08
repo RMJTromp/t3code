@@ -12,7 +12,7 @@ export function buildAgentContextInstructions(input: {
     input.notesDir === undefined
       ? []
       : [
-          `- Notes folder: ${quotedPath(input.notesDir)}. Git ignores it, and every agent in this project shares it. Keep your memories, findings, plans, scratch files and screenshots there, not in the repository. Check it when you start a task, and before you finish, save what the next agent should know. One topic per file with a descriptive name; update a file rather than adding a duplicate.`,
+          `- Notes folder: ${quotedPath(input.notesDir)}. Git ignores it. It belongs to this checkout and the task in it; other checkouts keep their own. Keep your memories, findings, plans, scratch files and screenshots there, not in the repository. Check it when you start a task, and before you finish, save what the next agent should know. One topic per file with a descriptive name; update a file rather than adding a duplicate.`,
         ];
   const worktree =
     input.assignedWorktree === true && input.cwd !== null

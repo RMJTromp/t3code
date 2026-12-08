@@ -1,3 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - the worktree is a real folder on disk.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -223,6 +228,21 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
         extraRoots: [],
         assignedWorktree: true,
       });
+    }),
+  );
+
+  it.effect("keeps a worktree thread's notes in its own worktree", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const worktreePath = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "policy-oslo-"));
+
+      const resolved = yield* policy.resolve({
+        thread: makeThread({ now, worktreePath }),
+        modelSelection,
+      });
+      assert.equal(resolved.workspace?.notesDir, NodePath.join(worktreePath, ".context"));
+      assert.isTrue(NodeFS.statSync(NodePath.join(worktreePath, ".context")).isDirectory());
     }),
   );
 });

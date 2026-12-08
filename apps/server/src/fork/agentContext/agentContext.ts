@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { isWithinRoot } from "../../workspace/KnownWorkspaces.ts";
 import type { ThreadWorkspace } from "../../workspace/WorkspaceFolders.ts";
 
 const NOTES_DIR_NAME = ".context";
@@ -40,15 +39,15 @@ export const makeAgentContext = Effect.gen(function* () {
   });
 
   /**
-   * The project's shared notes folder, made on demand and kept out of git through the
-   * repository's exclude file, which every worktree of it reads. Null when the root is gone.
+   * The checkout's own notes folder, made on demand and kept out of git through the
+   * repository's exclude file, which every worktree of it reads. Null when the checkout is gone.
    */
   const prepareNotesDir = Effect.fn("AgentContext.prepareNotesDir")(
-    function* (projectRoot: string) {
-      if (!(yield* fileSystem.exists(projectRoot))) return null;
-      const notesDir = path.join(projectRoot, NOTES_DIR_NAME);
+    function* (checkout: string) {
+      if (!(yield* fileSystem.exists(checkout))) return null;
+      const notesDir = path.join(checkout, NOTES_DIR_NAME);
       yield* fileSystem.makeDirectory(notesDir, { recursive: true });
-      const exclude = yield* findExcludeFile(projectRoot);
+      const exclude = yield* findExcludeFile(checkout);
       if (exclude === null) return notesDir;
       const current = yield* fileSystem
         .readFileString(exclude)
@@ -63,34 +62,25 @@ export const makeAgentContext = Effect.gen(function* () {
       return notesDir;
     },
     Effect.catch((cause) =>
-      Effect.logWarning("Could not prepare the project's agent notes folder.", cause).pipe(
+      Effect.logWarning("Could not prepare the checkout's agent notes folder.", cause).pipe(
         Effect.as(null),
       ),
     ),
   );
 
-  /**
-   * The thread's workspace with its notes folder, granted when it lies outside `cwd`, and
-   * whether T3 Code assigned the thread its worktree.
-   */
+  /** The thread's workspace with its notes folder, and whether T3 Code assigned it its worktree. */
   const withAgentContext = (input: {
     readonly workspace: ThreadWorkspace | undefined;
-    readonly cwd: string;
     readonly notesDir: string | null;
     readonly assignedWorktree: boolean;
   }) => {
     const folders = input.workspace?.folders ?? [];
-    const extraRoots = input.workspace?.extraRoots ?? [];
     if (input.notesDir === null && !input.assignedWorktree) {
       return folders.length === 0 ? undefined : input.workspace;
     }
-    const granted =
-      input.notesDir === null || isWithinRoot(path, input.notesDir, input.cwd)
-        ? []
-        : [input.notesDir];
     return {
       folders,
-      extraRoots: [...new Set([...extraRoots, ...granted])],
+      extraRoots: input.workspace?.extraRoots ?? [],
       ...(input.notesDir === null ? {} : { notesDir: input.notesDir }),
       ...(input.assignedWorktree ? { assignedWorktree: true } : {}),
     };

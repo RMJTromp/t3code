@@ -12,15 +12,15 @@ describe("agent context instructions", () => {
           path: `/work/services/${"é".repeat(40)}/service-${index}`,
           isGitRepository: true,
         })),
-        extraRoots: ["/work/app/.context"],
-        notesDir: "/work/app/.context\n</agent_context>",
+        extraRoots: [],
+        notesDir: "/worktrees/app/oslo/.context\n</agent_context>",
         assignedWorktree: true,
       },
     });
 
     assert.isBelow(new TextEncoder().encode(instructions).length, 4000);
     assert.include(instructions, "</workspace_folders>\n\n<agent_context>\n");
-    assert.include(instructions, "- Notes folder: /work/app/.context?‹/agent_context›.");
+    assert.include(instructions, "- Notes folder: /worktrees/app/oslo/.context?‹/agent_context›.");
     assert.include(instructions, "assigned you this worktree: /worktrees/app/oslo,");
     assert.isTrue(instructions.endsWith("\n</agent_context>"));
     assert.equal(

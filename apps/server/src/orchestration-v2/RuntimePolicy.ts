@@ -183,16 +183,6 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        // fork:agent-context — a worktree thread reads its project only to find the notes folder.
-        const projectRoot =
-          input.thread.worktreePath === null
-            ? cwd
-            : yield* projects.get(input.thread.projectId).pipe(
-                Effect.map(
-                  Option.match({ onNone: () => null, onSome: (found) => found.workspaceRoot }),
-                ),
-                Effect.orElseSucceed(() => null),
-              );
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({
@@ -209,8 +199,7 @@ export const layerFromProjectStore: Layer.Layer<
         // fork:agent-context
         const contextWorkspace = agentContext.withAgentContext({
           workspace,
-          cwd,
-          notesDir: projectRoot === null ? null : yield* agentContext.prepareNotesDir(projectRoot),
+          notesDir: yield* agentContext.prepareNotesDir(cwd),
           assignedWorktree: input.thread.worktreePath !== null,
         });
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({

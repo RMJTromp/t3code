@@ -84,6 +84,7 @@ import {
   AntigravityProbeIncompatibility,
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
+import { makeAntigravityUsageReader } from "../../fork/antigravityLimits/antigravityUsageLimits.ts"; // fork:antigravity-limits
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -197,6 +198,7 @@ export const AntigravityDriver: ProviderDriver<
     environment,
     enabled,
     config,
+    usageAccess, // fork:antigravity-limits
   }) {
     const digest = yield* Digest.Digest;
     const random = yield* SecureRandom.SecureRandom;
@@ -774,6 +776,28 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
+      // fork:antigravity-limits
+      ...(auth.authMethod === "oauth-personal"
+        ? {
+            readUsageLimits: makeAntigravityUsageReader({
+              usageAccess,
+              spawner,
+              prepareSpawn: fileSystem
+                .makeTempDirectoryScoped({ prefix: "t3-antigravity-usage-" })
+                .pipe(
+                  Effect.flatMap((cwd) =>
+                    prepareSpawn(cwd, processEnvironment).pipe(
+                      Effect.map(({ spawn }) => ({
+                        command: spawn.command,
+                        cwd,
+                        env: spawn.env ?? {},
+                      })),
+                    ),
+                  ),
+                ),
+            }),
+          }
+        : {}),
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>

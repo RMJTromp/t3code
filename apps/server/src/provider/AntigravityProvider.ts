@@ -40,6 +40,11 @@ import {
 } from "@t3tools/provider-core/server/snapshotProbe";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import {
+  forkCheckAntigravityUsageLimits,
+  forkWithoutUsageLimits,
+  type ReadAntigravityUsageLimits,
+} from "../fork/antigravityLimits/providerUsageLimits.ts"; // fork:antigravity-limits
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -204,6 +209,7 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
+  readonly readUsageLimits?: ReadAntigravityUsageLimits; // fork:antigravity-limits
   readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
   /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
   readonly snapshotInputChanges?: Stream.Stream<unknown>;
@@ -406,6 +412,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
+    ...(options.readUsageLimits
+      ? { checkUsageLimits: forkCheckAntigravityUsageLimits(metadata, options.readUsageLimits) }
+      : {}), // fork:antigravity-limits
     enrichSnapshot: ({ publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),
@@ -551,7 +560,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       {
         authRevision: state.authRevision + 1,
         draft: {
-          ...state.draft,
+          ...forkWithoutUsageLimits(state.draft), // fork:antigravity-limits
           auth: {
             status: "unauthenticated",
             ...(usesCredentials ? options.auth : {}),

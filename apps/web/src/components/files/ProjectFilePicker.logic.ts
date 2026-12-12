@@ -84,21 +84,6 @@ function findMatchIndices(value: string, rawQueryChars: ReadonlyArray<string>): 
   return queryIndex === queryChars.length ? indices : null;
 }
 
-export function groupMatchRanges(
-  indices: ReadonlyArray<number>,
-): Array<readonly [start: number, end: number]> {
-  const ranges: Array<[number, number]> = [];
-  for (const index of indices) {
-    const previous = ranges.at(-1);
-    if (previous && previous[1] === index) {
-      previous[1] = index + 1;
-    } else {
-      ranges.push([index, index + 1]);
-    }
-  }
-  return ranges;
-}
-
 /** Preserve server ranking and query normalization while filtering files and computing highlights. */
 export function getProjectFilePickerMatches(
   entries: ReadonlyArray<ProjectEntry>,

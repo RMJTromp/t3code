@@ -37,8 +37,6 @@ function chat(
   return {
     hasPendingApprovals: overrides.hasPendingApprovals ?? false,
     hasPendingUserInput: overrides.hasPendingUserInput ?? false,
-    hasActionableProposedPlan: false,
-    interactionMode: "default",
     pendingSubagentRequest: overrides.pendingSubagentRequest ?? null,
     pendingGuestMessageCount: 0,
     runtime:

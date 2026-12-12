@@ -12,9 +12,9 @@ import { create } from "zustand";
 
 import {
   hasUnseenCompletion,
-  resolveSidebarThreadStatus,
-  resolveThreadLastVisitedAt,
-} from "../../components/Sidebar.logic";
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
+import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
 import { useUiStateStore } from "../../uiStateStore";
 import { isUserChat } from "./logic";
 import {
@@ -32,7 +32,7 @@ export interface ThreadAttention {
   readonly commandRunning: boolean;
 }
 
-type ActivityInput = Parameters<typeof resolveSidebarThreadStatus>[0] &
+type ActivityInput = Parameters<typeof resolveThreadListStatus>[0] &
   Pick<EnvironmentThreadShell, "pendingBackgroundTasks">;
 
 type WaitingInput = ActivityInput & {
@@ -81,7 +81,7 @@ export function resetSkippedCompletions(): void {
  * subagent, or a thread parked on a background subagent, "waiting"; here that is working.
  */
 export function isChatWorking(thread: ActivityInput): boolean {
-  const status = resolveSidebarThreadStatus(thread);
+  const status = resolveThreadListStatus(thread);
   return (
     status === "working" ||
     status === "preparing" ||

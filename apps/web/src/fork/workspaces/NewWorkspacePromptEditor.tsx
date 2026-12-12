@@ -169,16 +169,19 @@ export function NewWorkspacePromptEditor({
     if (trigger.kind === "slash-command") {
       // /model is left out, since the footer's model picker covers it.
       const slashMenuSkills = getProviderSkillsForSlashMenu(skills, showSkillsInSlashMenu);
-      const commandItems = getProviderSlashCommandsForSlashMenu(slashCommands, slashMenuSkills).map(
-        (command) => ({
-          id: `provider-slash-command:${providerKind}:${command.name}`,
-          type: "provider-slash-command" as const,
-          provider: providerKind,
-          command,
-          label: `/${command.name}`,
-          description: command.description ?? command.input?.hint ?? "Run provider command",
-        }),
-      );
+      const commandItems = getProviderSlashCommandsForSlashMenu(
+        slashCommands,
+        skills,
+        providerKind,
+        showSkillsInSlashMenu,
+      ).map((command) => ({
+        id: `provider-slash-command:${providerKind}:${command.name}`,
+        type: "provider-slash-command" as const,
+        provider: providerKind,
+        command,
+        label: `/${command.name}`,
+        description: command.description ?? command.input?.hint ?? "Run provider command",
+      }));
       const skillItems = slashMenuSkills.map((skill) => ({
         id: `skill:${providerKind}:${skill.name}`,
         type: "skill" as const,

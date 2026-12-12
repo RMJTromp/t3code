@@ -28,6 +28,7 @@ import { msg, useGT, useMessages, type Msg } from "gt-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
@@ -132,7 +133,9 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   const m = useMessages();
   const listRef = useRef<HTMLDivElement>(null);
   const highlightScrollTopRef = useRef<number | null>(null);
+  const pointerHighlightedItemIdRef = useRef<string | null>(null);
   const previousActiveItemIdRef = useRef(props.activeItemId);
+  const previousListIdRef = useRef<string | null>(null);
   const [descriptionDismissed, setDescriptionDismissed] = useState(false);
   const [highlightedItemId, setHighlightedItemId] = useState(props.activeItemId);
   if (highlightedItemId !== props.activeItemId) {
@@ -140,13 +143,22 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     setDescriptionDismissed(false);
   }
 
+  const onPointerHighlight = (itemId: string) => {
+    pointerHighlightedItemIdRef.current = itemId;
+    props.onHighlightedItemChange(itemId);
+  };
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the highlighted menu item's DOM node into view
   useLayoutEffect(() => {
+    const pointerHighlightedItemId = pointerHighlightedItemIdRef.current;
+    pointerHighlightedItemIdRef.current = null;
     if (!props.activeItemId || !listRef.current) return;
     const el = listRef.current.querySelector<HTMLElement>(
       `[data-composer-item-id="${CSS.escape(props.activeItemId)}"]`,
     );
-    el?.scrollIntoView({ block: "nearest" });
+    if (pointerHighlightedItemId !== props.activeItemId) {
+      el?.scrollIntoView({ block: "nearest" });
+    }
     highlightScrollTopRef.current =
       el?.closest('[data-slot="scroll-area-viewport"]')?.scrollTop ?? null;
   }, [props.activeItemId]);
@@ -155,8 +167,10 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a highlight that arrives while focus is elsewhere keeps its tooltip closed
   useEffect(() => {
     const list = listRef.current;
-    const arrived = previousActiveItemIdRef.current === null;
+    const arrived =
+      previousActiveItemIdRef.current === null || previousListIdRef.current !== props.listId;
     previousActiveItemIdRef.current = props.activeItemId;
+    previousListIdRef.current = props.listId;
     if (!arrived || !props.activeItemId || !list) return;
     if (!isOwnFocusTarget(list, props.listId, list.ownerDocument.activeElement)) {
       setDescriptionDismissed(true);
@@ -198,10 +212,14 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     <Command
       autoHighlight={false}
       mode="none"
-      onItemHighlighted={(highlightedValue) => {
-        props.onHighlightedItemChange(
-          typeof highlightedValue === "string" ? highlightedValue : null,
-        );
+      onItemHighlighted={(highlightedValue, { reason }) => {
+        const itemId = typeof highlightedValue === "string" ? highlightedValue : null;
+        if (reason === "pointer" && itemId !== null && itemId !== props.activeItemId) {
+          onPointerHighlight(itemId);
+          return;
+        }
+        pointerHighlightedItemIdRef.current = null;
+        props.onHighlightedItemChange(itemId);
       }}
     >
       <ComposerBanner.Surface
@@ -238,7 +256,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                   resolvedTheme={props.resolvedTheme}
                   isActive={props.activeItemId === item.id}
                   descriptionDismissed={props.activeItemId === item.id && descriptionDismissed}
-                  onHighlight={props.onHighlightedItemChange}
+                  onDescriptionDismissedChange={setDescriptionDismissed}
+                  onPointerHighlight={onPointerHighlight}
                   onSelect={props.onSelect}
                 />
               ))}
@@ -274,7 +293,8 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   resolvedTheme: "light" | "dark";
   isActive: boolean;
   descriptionDismissed: boolean;
-  onHighlight: (itemId: string | null) => void;
+  onDescriptionDismissedChange: (dismissed: boolean) => void;
+  onPointerHighlight: (itemId: string) => void;
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const m = useMessages();
@@ -289,9 +309,14 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the rendered description so only cut-off text gets a tooltip
   useLayoutEffect(() => {
     const description = descriptionRef.current;
-    setDescriptionTruncated(
-      props.isActive && !!description && description.scrollWidth > description.clientWidth,
-    );
+    if (!props.isActive || !description) {
+      setDescriptionTruncated(false);
+      return;
+    }
+    const measure = () =>
+      setDescriptionTruncated(description.scrollWidth > description.clientWidth);
+    measure();
+    return observeResize(description, measure);
   }, [props.isActive]);
 
   return (
@@ -302,7 +327,13 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       data-composer-item-id={props.item.id}
       active={props.isActive}
       onMouseMove={() => {
-        if (!props.isActive) props.onHighlight(props.item.id);
+        if (!props.isActive) props.onPointerHighlight(props.item.id);
+      }}
+      onMouseEnter={() => {
+        if (props.isActive) props.onDescriptionDismissedChange(false);
+      }}
+      onMouseLeave={() => {
+        if (props.isActive) props.onDescriptionDismissedChange(true);
       }}
       onMouseDown={(event) => {
         event.preventDefault();

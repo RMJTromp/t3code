@@ -48,7 +48,6 @@ merge, walk this list to confirm each one is still reachable.
 | Attention & notifications  | Unread dots and completion notifications apply only to top-level chats that are done (not waiting on commands or subagents). Pending questions replace the workspace, tab, and chat icon with a chat question icon. Workspace rows show at most one dot, with the blue unread dot taking precedence over the red command dot.                                                                              | —                        |
 | Behind the target branch   | **↓N** on a workspace row and beside its chat tabs counts commits on origin's target branch the branch lacks. Clicking it merges them in; conflicts go to an agent in a new chat. With a ready-for-review PR, nothing running, and nothing unpushed, it merges and pushes on its own, after 5 minutes behind and at most every 15. Once the PR merges, the chats settle and the workspace archives itself. | —                        |
 | Diff pane defaults         | Opening the diff pane from its toggle, the **+** menu, or after a turn shows **Uncommitted** with every file collapsed, including files that appear later. Turn, tool-call, and commit links still open their target. Tag: `fork:diff-defaults`.                                                                                                                                                           | —                        |
-| Antigravity limits         | **Usage → Limits** shows Session and Weekly bars per Antigravity model group once usage access is allowed. Read from agy's own `agy -p /usage --output-format json`, never Google's internal API (removed upstream in #43026). agy reports the keychain account's quota. Tag: `fork:antigravity-limits`.                                                                                                   | —                        |
 
 Restore is implemented on the server (`unarchive`), but since `06b1132ca` the sidebar no longer
 lists archived workspaces, so no client reaches it.
@@ -77,7 +76,6 @@ lists archived workspaces, so no client reaches it.
 | `apps/web/src/components/settings/ProjectSettingsPanel.tsx`                                            | Mount the Workspace scripts section on a project's settings page.                                |
 | `apps/web/src/components/RightPanelTabs.tsx`                                                           | Mount the Run script menu in the right panel's "+" menu and empty screen.                        |
 | `apps/web/src/components/DiffPanel.tsx`, `chat/useRightPanelActions.ts`, `hooks/useProactivePanels.ts` | Open the diff pane on uncommitted changes and reset its folds (`fork:diff-defaults`).            |
-| `apps/server/src/provider/AntigravityProvider.ts`, `Drivers/AntigravityDriver.ts`                      | Read Antigravity limits via agy `/usage`; keep them across checks.                               |
 
 ## Merging upstream
 

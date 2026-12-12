@@ -26,6 +26,7 @@ export function MainFileView(props: {
   readonly projectName: string;
   readonly projectId: ProjectId | undefined;
   readonly threadRef: ScopedThreadRef;
+  readonly serverThreadRef: ScopedThreadRef | null;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly availableEditors: ReadonlyArray<EditorId>;
@@ -45,6 +46,7 @@ export function MainFileView(props: {
         {props.file.kind === "diff" ? (
           <DiffPanel
             mode="embedded"
+            threadRef={props.serverThreadRef}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceMutationId}
             visible

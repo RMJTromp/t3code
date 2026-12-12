@@ -33,6 +33,10 @@ import {
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
+import {
+  busySubagentOwnerIds,
+  forkSuppressesCompletion,
+} from "../fork/workspaces/notificationHold"; // fork:workspaces
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
@@ -48,6 +52,7 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
+  readonly forkSuppress: boolean; // fork:workspaces
 }
 
 type ToastId = ReturnType<typeof toastManager.add>;
@@ -244,6 +249,7 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
+    const busySubagentOwners = busySubagentOwnerIds(threads); // fork:workspaces
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       if (
@@ -257,10 +263,12 @@ export function startThreadNotifications(
       }
       const prior = previous.get(rawThread.id);
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
+      const forkSuppress = forkSuppressesCompletion(rawThread, busySubagentOwners); // fork:workspaces
       if (
         !entry.reconnecting &&
         prior?.raw === rawThread &&
-        prior.subagentRequest === subagentRequest
+        prior.subagentRequest === subagentRequest &&
+        prior.forkSuppress === forkSuppress // fork:workspaces
       ) {
         next.set(rawThread.id, prior);
         continue;
@@ -283,7 +291,7 @@ export function startThreadNotifications(
           ? `${status}:${requestId}`
           : `${thread.latestRun?.runId ?? ""}:${status}`;
       const completed = status === "ready" && thread.latestRun?.status === "completed";
-      const settled = completed && !monitorHoldsWakeCompletion(rawThread);
+      const settled = completed && !monitorHoldsWakeCompletion(rawThread) && !forkSuppress; // fork:workspaces
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
       const state = {
@@ -294,8 +302,9 @@ export function startThreadNotifications(
         attention,
         requestId,
         settled,
-        completedAt: settled ? completedAt : null,
+        completedAt: settled || forkSuppress ? completedAt : null, // fork:workspaces
         backgroundWake: rawThread.latestRunBackgroundWake === true,
+        forkSuppress, // fork:workspaces
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
@@ -307,7 +316,7 @@ export function startThreadNotifications(
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet: state.raw.latestRunStopRequested === true,
+        quiet: state.raw.latestRunStopRequested === true || state.forkSuppress, // fork:workspaces
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }

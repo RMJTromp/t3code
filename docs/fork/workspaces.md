@@ -65,8 +65,12 @@ Once a workspace's branch has a pull request, the branch icon beside it in the s
 pull request's state: green when open, gray as a draft, purple once merged, and red when closed.
 
 While an agent works, its tab and the workspace in the sidebar show a small spinner. That includes
-setup before a first message, and subagents still running after the main agent's reply. A chat
-with a reply you have not read shows a blue dot, and its workspace name turns brighter.
+setup before a first message, and subagents still running after the main agent's reply. When an
+agent or one of its subagents asks a question, a chat question icon replaces the workspace, tab,
+and chat icon and highlights the row until you answer. A top-level chat with a reply you have not
+read shows a blue dot and brightens its workspace name once the main agent is done. Turns that end
+while waiting on subagents or background commands do not count as unread or notify, and final
+messages from subagents never get a blue dot.
 
 Workspace chats don't settle on their own after a while, whatever **Settings** says about
 settling. They stay until you delete them or the workspace's pull request merges.
@@ -78,7 +82,10 @@ Chats without a repository stay in **Chats** at the bottom of the sidebar.
 When a command in one of a workspace's terminals has been running for more than 5 seconds, a red
 dot with a slow pulse appears beside the workspace's name. Script terminals (setup, archive, and
 **Run script**) count too, so a running dev server keeps it on. The dot also shows while an
-agent has a command running in the background, such as one it waits on after its reply.
+agent has a command running in the background, such as one it waits on after its reply. Only one
+dot shows at a time on a workspace row. A blue unread dot takes precedence over the red dot so a
+finished reply is never hidden behind a running terminal command, and the red dot reappears once
+you open the workspace.
 
 If the command ran for at least 30 seconds and you are in another workspace when it finishes, the
 workspace gets the blue unread dot until you open it. Its place in the sidebar doesn't change.

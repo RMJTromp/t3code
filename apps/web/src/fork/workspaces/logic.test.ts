@@ -6,6 +6,7 @@ import {
   compactRelativeTime,
   draftsForWorkspace,
   formatIssueForPrompt,
+  isUserChat,
   matchHashReferences,
   workspaceLastActivity,
   neighbourAfterClose,
@@ -113,6 +114,21 @@ describe("subagentsByChat", () => {
     const byChat = subagentsByChat(threads);
     expect(byChat.get("chat")?.map((entry) => entry.id)).toEqual(["child", "grandchild"]);
     expect(byChat.has("child")).toBe(false);
+  });
+
+  it("excludes subagents, side chats, and workflow steps from user chats", () => {
+    expect(isUserChat(thread("lead", "/worktrees/repo/oslo"))).toBe(true);
+    expect(isUserChat(thread("sub", "/worktrees/repo/oslo", { subagentOf: "lead" }))).toBe(false);
+    expect(
+      isUserChat({
+        lineage: { parentThreadId: "lead", relationshipToParent: null, sideChat: true },
+      }),
+    ).toBe(false);
+    expect(
+      isUserChat({
+        lineage: { parentThreadId: null, relationshipToParent: null, workflowStep: true },
+      }),
+    ).toBe(false);
   });
 });
 

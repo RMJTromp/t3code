@@ -1,5 +1,7 @@
 import {
+  isListedThreadLineage,
   normalizeWorkspacePath,
+  type EnvironmentId,
   type OrchestrationV2AppThreadLineage,
   type ProjectId,
   type Workspace,
@@ -34,6 +36,8 @@ interface ThreadLineageCandidate {
   readonly lineage: {
     readonly parentThreadId: string | null;
     readonly relationshipToParent: OrchestrationV2AppThreadLineage["relationshipToParent"];
+    readonly sideChat?: boolean | undefined;
+    readonly workflowStep?: boolean | undefined;
   };
 }
 
@@ -44,9 +48,23 @@ interface WorkspaceThreadCandidate extends ThreadLineageCandidate {
   readonly createdAt: string;
 }
 
-/** Subagent chats belong to the chat that spawned them, not to the user's tabs. */
+/** Subagents, side chats, and workflow steps live under their parent, not as standalone tabs or rows. */
 export function isUserChat(thread: Pick<ThreadLineageCandidate, "lineage">): boolean {
-  return thread.lineage.relationshipToParent !== "subagent";
+  return isListedThreadLineage(thread.lineage as OrchestrationV2AppThreadLineage);
+}
+
+export function owningUserChatIdFromMap<T extends ThreadLineageCandidate>(
+  byId: ReadonlyMap<string, T>,
+  threadId: string,
+): T["id"] | null {
+  let current = byId.get(threadId);
+  // Bounded by the map size so a malformed parent cycle cannot spin.
+  for (let hops = 0; current && hops <= byId.size; hops += 1) {
+    if (isUserChat(current)) return current.id;
+    const parentId = current.lineage.parentThreadId;
+    current = parentId === null ? undefined : byId.get(parentId);
+  }
+  return null;
 }
 
 /** The user chat a chat descends from through subagents: itself unless it is a subagent. */
@@ -54,30 +72,46 @@ export function owningUserChatId<T extends ThreadLineageCandidate>(
   threads: ReadonlyArray<T>,
   threadId: string,
 ): T["id"] | null {
-  let current = threads.find((thread) => thread.id === threadId);
-  // Bounded by the thread count so a malformed parent cycle cannot spin.
-  for (let hops = 0; current && hops <= threads.length; hops += 1) {
-    if (isUserChat(current)) return current.id;
-    const parentId = current.lineage.parentThreadId;
-    current = parentId === null ? undefined : threads.find((thread) => thread.id === parentId);
-  }
-  return null;
+  return owningUserChatIdFromMap(
+    new Map(threads.map((thread) => [thread.id, thread] as const)),
+    threadId,
+  );
 }
 
 /** Unarchived subagent chats by the user chat they descend from, which they keep busy. */
-export function subagentsByChat<T extends WorkspaceThreadCandidate>(
-  threads: ReadonlyArray<T>,
-): ReadonlyMap<T["id"], ReadonlyArray<T>> {
+export function subagentsByChat<
+  T extends Pick<WorkspaceThreadCandidate, "id" | "lineage" | "archivedAt">,
+>(threads: ReadonlyArray<T>): ReadonlyMap<T["id"], ReadonlyArray<T>> {
+  const byId = new Map(threads.map((thread) => [thread.id, thread] as const));
   const byChat = new Map<T["id"], Array<T>>();
   for (const thread of threads) {
-    if (isUserChat(thread) || thread.archivedAt !== null) continue;
-    const owner = owningUserChatId(threads, thread.id);
+    if (thread.lineage.relationshipToParent !== "subagent" || thread.archivedAt !== null) continue;
+    const owner = owningUserChatIdFromMap(byId, thread.id);
     if (owner === null) continue;
     const siblings = byChat.get(owner);
     if (siblings) siblings.push(thread);
     else byChat.set(owner, [thread]);
   }
   return byChat;
+}
+
+/** Unarchived subagents grouped first by environment, then by owning user chat id. */
+export function subagentsByEnvironment<
+  T extends Pick<WorkspaceThreadCandidate, "id" | "lineage" | "archivedAt"> & {
+    readonly environmentId: EnvironmentId;
+  },
+>(threads: ReadonlyArray<T>): ReadonlyMap<EnvironmentId, ReadonlyMap<T["id"], ReadonlyArray<T>>> {
+  const byEnv = new Map<EnvironmentId, Array<T>>();
+  for (const thread of threads) {
+    const group = byEnv.get(thread.environmentId);
+    if (group) group.push(thread);
+    else byEnv.set(thread.environmentId, [thread]);
+  }
+  const result = new Map<EnvironmentId, ReadonlyMap<T["id"], ReadonlyArray<T>>>();
+  for (const [environmentId, envThreads] of byEnv) {
+    result.set(environmentId, subagentsByChat(envThreads));
+  }
+  return result;
 }
 
 /** A workspace's chats are its project's threads that run in its folder. */

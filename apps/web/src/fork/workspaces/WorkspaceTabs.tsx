@@ -1,7 +1,13 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ContextMenuItem, EnvironmentId, ThreadId, Workspace } from "@t3tools/contracts";
-import { ArchiveRestoreIcon, HistoryIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
+import {
+  ArchiveRestoreIcon,
+  HistoryIcon,
+  MessageCircleQuestionIcon,
+  MessageSquareIcon,
+  PlusIcon,
+} from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -59,7 +65,7 @@ import { useWorkspaceForPath } from "./state";
 import { useWorkspaceTabOrder } from "./tabOrder";
 import { useOpenWorkspace } from "./useOpenWorkspace";
 import { UpdateFromBaseButton } from "./UpdateFromBaseButton";
-import { useThreadAttention } from "./useThreadAttention";
+import { clearSkippedCompletion, useThreadAttention } from "./useThreadAttention";
 
 type TabMenuAction = "mark-unread" | "rename" | "close" | "close-others";
 const DRAFT_TITLE = "Untitled";
@@ -344,7 +350,10 @@ function WorkspaceTabStrip({
     ];
     const action = await api.contextMenu.show(items, { x: event.clientX, y: event.clientY });
     const ref = scopeThreadRef(environmentId, thread.id);
-    if (action === "mark-unread") markThreadUnread(ref);
+    if (action === "mark-unread") {
+      clearSkippedCompletion(scopedThreadKey(ref));
+      markThreadUnread(ref);
+    }
     if (action === "rename") setRenamingId(thread.id);
     if (action === "close") void closeChats([thread.id]);
     if (action === "close-others") {
@@ -407,6 +416,7 @@ function WorkspaceTabStrip({
                 key={thread.id}
                 title={thread.title}
                 working={attention.working}
+                needsInput={attention.needsInput}
                 marker={attention.unread ? "unread" : null}
                 active={!fileShown && thread.id === activeTabId}
                 renaming={renamingId === thread.id}
@@ -445,6 +455,7 @@ function ChatTab(props: {
   icon?: ReactNode;
   closeLabel?: string;
   working: boolean;
+  needsInput?: boolean;
   /** A dot after the title: a finished turn to read, or text waiting to be sent. */
   marker: "unread" | "draft" | null;
   active: boolean;
@@ -455,6 +466,7 @@ function ChatTab(props: {
   onFinishRename?: (title: string) => void;
 }) {
   const unread = props.marker === "unread";
+  const needsInput = props.needsInput === true;
   return (
     <div
       data-active-tab={props.active}
@@ -463,7 +475,7 @@ function ChatTab(props: {
         "cursor-pointer group/tab flex h-6 max-w-44 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
         props.active
           ? "bg-accent text-foreground"
-          : unread
+          : unread || needsInput
             ? "font-medium text-foreground hover:bg-accent/60"
             : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
       )}
@@ -473,7 +485,12 @@ function ChatTab(props: {
         label={props.closeLabel ?? `Close ${props.title}`}
         onClick={props.onClose}
       >
-        {props.working ? (
+        {needsInput ? (
+          <MessageCircleQuestionIcon
+            aria-label="Question pending"
+            className="size-3 text-info-foreground"
+          />
+        ) : props.working ? (
           <BrailleSpinner className="text-2xs" />
         ) : (
           (props.icon ?? <MessageSquareIcon className="size-3" />)

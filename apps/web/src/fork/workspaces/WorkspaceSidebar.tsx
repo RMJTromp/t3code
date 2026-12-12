@@ -12,6 +12,7 @@ import {
   CircleAlertIcon,
   FolderPlusIcon,
   GitBranchIcon,
+  MessageCircleQuestionIcon,
   PlusIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -41,8 +42,9 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { openNewWorkspaceDialog, openWorkspaceLog } from "./dialogStore";
 import {
   compactRelativeTime,
+  isUserChat,
   sameWorkspacePath,
-  subagentsByChat,
+  subagentsByEnvironment,
   threadsForWorkspace,
   unassignedProjectThreads,
   threadLastTurnAt,
@@ -59,9 +61,18 @@ import { BrailleSpinner } from "./BrailleSpinner";
 
 const EXPANDED_STORAGE_KEY = "t3fork:workspace-sidebar:v1";
 const ExpandedSchema = Schema.Record(Schema.String, Schema.Boolean);
+const EMPTY_SUBAGENTS: ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>> = new Map();
 
-/** Spinner while working, else a blue dot when unread. */
+/** Question icon when awaiting an answer, else spinner while working, else blue dot when unread. */
 function ThreadAttentionMark({ attention }: { attention: ThreadAttention }) {
+  if (attention.needsInput) {
+    return (
+      <MessageCircleQuestionIcon
+        aria-label="Question pending"
+        className="size-3.5 shrink-0 text-info-foreground"
+      />
+    );
+  }
   if (attention.working) return <BrailleSpinner className="text-xs" />;
   if (attention.unread) {
     return <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />;
@@ -80,10 +91,12 @@ export default function WorkspaceSidebar() {
     setExpanded((current) => ({ ...current, [key]: !(current[key] ?? fallback) }));
 
   const repositories = projects.filter((project) => project.isScratch !== true);
+  const subagentsByEnv = subagentsByEnvironment(threads);
   const looseChats = threads
     .filter(
       (thread) =>
         thread.archivedAt === null &&
+        isUserChat(thread) &&
         projects.some(
           (project) =>
             project.isScratch === true &&
@@ -135,6 +148,7 @@ export default function WorkspaceSidebar() {
                   key={`${project.environmentId}:${project.id}`}
                   project={project}
                   threads={threads}
+                  subagents={subagentsByEnv.get(project.environmentId) ?? EMPTY_SUBAGENTS}
                   active={active}
                   expanded={expanded}
                   onToggle={toggle}
@@ -169,6 +183,7 @@ export default function WorkspaceSidebar() {
                   <ThreadRow
                     key={`${thread.environmentId}:${thread.id}`}
                     thread={thread}
+                    subagents={subagentsByEnv.get(thread.environmentId)?.get(thread.id)}
                     isActive={active.threadId === thread.id}
                   />
                 ))}
@@ -188,12 +203,14 @@ export default function WorkspaceSidebar() {
 function ProjectGroup({
   project,
   threads,
+  subagents,
   active,
   expanded,
   onToggle,
 }: {
   project: EnvironmentProject;
   threads: ReadonlyArray<EnvironmentThreadShell>;
+  subagents: ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>>;
   active: ReturnType<typeof useActiveWorkspaceLocation>;
   expanded: Readonly<Record<string, boolean>>;
   onToggle: (key: string, fallback: boolean) => void;
@@ -205,7 +222,6 @@ function ProjectGroup({
     (workspace) => workspace.projectId === project.id,
   );
   const projectThreads = threads.filter((thread) => thread.environmentId === project.environmentId);
-  const subagents = subagentsByChat(projectThreads);
   const live = workspaces
     .filter((workspace) => workspace.status !== "archived")
     .map((workspace) => ({
@@ -308,6 +324,7 @@ function ProjectGroup({
                     <ThreadRow
                       key={thread.id}
                       thread={thread}
+                      subagents={subagents.get(thread.id)}
                       isActive={active.threadId === thread.id}
                     />
                   ))}
@@ -369,6 +386,7 @@ function WorkspaceRow({
     workspace.lastScript?.phase === "running" ||
     workspace.runningScripts.length > 0;
   const terminal = useWorkspaceTerminalActivity(environmentId, workspace.worktreePath);
+  const needsInput = attention.some((entry) => entry.needsInput);
   const unread = attention.some((entry) => entry.unread) || terminal.finished;
   const commandRunning = terminal.longRunning || attention.some((entry) => entry.commandRunning);
   const failed = workspace.status === "failed" || workspace.error !== null;
@@ -398,7 +416,12 @@ function WorkspaceRow({
     >
       {/* The name's button covers the row, so the ↓ button can sit inline without nesting. */}
       <div className="flex min-w-0 flex-1 items-center gap-2 pl-2">
-        {working ? (
+        {needsInput ? (
+          <MessageCircleQuestionIcon
+            aria-label="Question pending"
+            className="size-3.5 shrink-0 text-info-foreground"
+          />
+        ) : working ? (
           <BrailleSpinner className="text-xs" />
         ) : pr ? (
           <PullRequestStateGlyph
@@ -413,7 +436,7 @@ function WorkspaceRow({
           type="button"
           className={cn(
             "min-w-0 cursor-pointer truncate text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring",
-            unread ? "font-medium text-foreground" : "text-sidebar-muted-foreground",
+            unread || needsInput ? "font-medium text-foreground" : "text-sidebar-muted-foreground",
             isActive && "text-foreground",
           )}
           onClick={() => void open(environmentId, workspace)}
@@ -422,8 +445,7 @@ function WorkspaceRow({
         </button>
         {unread ? (
           <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />
-        ) : null}
-        {commandRunning ? (
+        ) : commandRunning ? (
           <span
             aria-label="Command running"
             data-fork-terminal-dot
@@ -475,15 +497,25 @@ function RelativeTime({ timestamp }: { timestamp: string }) {
   );
 }
 
-function ThreadRow({ thread, isActive }: { thread: EnvironmentThreadShell; isActive: boolean }) {
+function ThreadRow({
+  thread,
+  subagents,
+  isActive,
+}: {
+  thread: EnvironmentThreadShell;
+  subagents?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  isActive: boolean;
+}) {
   const navigate = useNavigate();
   const attentionOf = useThreadAttention();
+  const attention = attentionOf(thread, subagents);
   return (
     <li>
       <button
         type="button"
         className={cn(
           "flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-row-hover",
+          (attention.unread || attention.needsInput) && "font-medium text-foreground",
           isActive && "bg-sidebar-row-active",
         )}
         onClick={() =>
@@ -494,7 +526,7 @@ function ThreadRow({ thread, isActive }: { thread: EnvironmentThreadShell; isAct
         }
       >
         <span className="min-w-0 flex-1 truncate">{thread.title}</span>
-        <ThreadAttentionMark attention={attentionOf(thread)} />
+        <ThreadAttentionMark attention={attention} />
       </button>
     </li>
   );

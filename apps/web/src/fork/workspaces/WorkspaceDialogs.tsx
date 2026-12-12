@@ -19,6 +19,7 @@ import { NewWorkspaceComposer } from "./NewWorkspaceComposer";
 import { useConnectedEnvironmentIds } from "../../state/environments";
 import { forkWorkspaceSidebarEnabled } from "./registry";
 import { TerminalActivityWatcher } from "./TerminalActivityWatcher";
+import { ThreadCompletionHoldWatcher } from "./ThreadCompletionHoldWatcher";
 
 export function ForkWorkspaceDialogHost() {
   const dialogs = useForkWorkspaceDialogs();
@@ -28,11 +29,14 @@ export function ForkWorkspaceDialogHost() {
       {environmentIds.map((environmentId) => (
         <ArchiveFailureNotifier key={environmentId} environmentId={environmentId} />
       ))}
-      {forkWorkspaceSidebarEnabled()
-        ? environmentIds.map((environmentId) => (
+      {forkWorkspaceSidebarEnabled() ? (
+        <>
+          <ThreadCompletionHoldWatcher />
+          {environmentIds.map((environmentId) => (
             <TerminalActivityWatcher key={environmentId} environmentId={environmentId} />
-          ))
-        : null}
+          ))}
+        </>
+      ) : null}
       {dialogs.newWorkspace ? <NewWorkspaceComposer preset={dialogs.newWorkspace} /> : null}
       {dialogs.log ? <WorkspaceLogDialog target={dialogs.log} /> : null}
     </>

@@ -39,6 +39,7 @@ import { useProjects, useThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { InboxButton } from "../inbox/InboxButton";
 import { openNewWorkspaceDialog, openWorkspaceLog } from "./dialogStore";
 import {
   compactRelativeTime,
@@ -49,6 +50,7 @@ import {
   unassignedProjectThreads,
   threadLastTurnAt,
   workspaceLastActivity,
+  workspaceLinkedPullRequest,
 } from "./logic";
 import { useEnvironmentWorkspaces } from "./state";
 import { useWorkspaceTerminalActivity } from "./terminalActivity";
@@ -272,6 +274,13 @@ function ProjectGroup({
             <SettingsIcon />
           </Button>
         </span>
+        {project.repositoryIdentity?.provider === "github" ? (
+          <InboxButton
+            environmentId={project.environmentId}
+            projectId={project.id}
+            projectTitle={project.title}
+          />
+        ) : null}
         <Button
           size="icon-xs"
           variant="ghost-muted"
@@ -300,6 +309,7 @@ function ProjectGroup({
               key={workspace.id}
               environmentId={project.environmentId}
               workspace={workspace}
+              repositoryIdentity={project.repositoryIdentity}
               members={threadsForWorkspace(projectThreads, workspace)}
               subagents={subagents}
               isActive={
@@ -363,12 +373,14 @@ function ShelfToggle({
 function WorkspaceRow({
   environmentId,
   workspace,
+  repositoryIdentity,
   members,
   subagents,
   isActive,
 }: {
   environmentId: EnvironmentId;
   workspace: Workspace;
+  repositoryIdentity: EnvironmentProject["repositoryIdentity"];
   members: ReadonlyArray<EnvironmentThreadShell>;
   subagents: ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>>;
   isActive: boolean;
@@ -404,7 +416,7 @@ function WorkspaceRow({
       prSource?.linkedPullRequest,
       leaseLiveStatus,
       prSource?.pullRequests,
-      prSource?.branchPullRequest,
+      prSource?.branchPullRequest ?? workspaceLinkedPullRequest(workspace, repositoryIdentity),
     )?.pr ?? null;
   return (
     <li

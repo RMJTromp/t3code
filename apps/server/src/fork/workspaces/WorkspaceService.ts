@@ -17,6 +17,7 @@ import {
   type WorkspaceRunScriptInput,
   type WorkspaceRunningScript,
   type WorkspaceStateEvent,
+  type WorkspaceLinkItemInput,
   type WorkspaceLogEvent,
   type WorkspaceScriptKind,
   type WorkspaceStatus,
@@ -112,6 +113,10 @@ export class WorkspaceService extends Context.Service<
     readonly runProjectScript: (
       input: WorkspaceRunScriptInput,
     ) => Effect.Effect<Workspace, WorkspaceError>;
+    /** An item belongs to one workspace, so linking it takes it from any other. */
+    readonly linkItem: (
+      input: WorkspaceLinkItemInput,
+    ) => Effect.Effect<Workspace | null, WorkspaceError>;
     readonly setProjectScripts: (
       scripts: ProjectWorkspaceScripts,
     ) => Effect.Effect<ProjectWorkspaceScripts, WorkspaceError>;
@@ -278,6 +283,7 @@ export const make = Effect.gen(function* () {
   const state = (): WorkspaceStateEvent => ({
     workspaces: snapshot(),
     projectScripts: Array.from(projectScripts.values()),
+    inbox: [],
   });
 
   const lockFor = (workspaceId: WorkspaceId) => {
@@ -1487,6 +1493,7 @@ export const make = Effect.gen(function* () {
     baseRef,
     checkout,
     firstMessage,
+    linkedIssueNumber,
   }) =>
     createLock.withPermits(1)(
       Effect.gen(function* () {
@@ -1567,6 +1574,8 @@ export const make = Effect.gen(function* () {
           behindBy: null,
           behindRemoteBy: null,
           mergeAgentThreadId: null,
+          linkedIssueNumber: linkedIssueNumber ?? null,
+          linkedPullRequestNumber: null,
         };
         yield* put({ workspace, archivedThreadIds: [], log: "" });
         yield* fork(workspace.id, "Creating the workspace", provision(workspace.id));
@@ -1980,6 +1989,36 @@ export const make = Effect.gen(function* () {
       : issue;
   });
 
+  const linkItem: WorkspaceService["Service"]["linkItem"] = Effect.fn("WorkspaceService.linkItem")(
+    function* ({ projectId, kind, number, workspaceId }) {
+      const field = kind === "issue" ? "linkedIssueNumber" : "linkedPullRequestNumber";
+      const setLink = (id: WorkspaceId, value: number | null) =>
+        update(id, (record) => ({
+          ...record,
+          workspace: { ...record.workspace, [field]: value },
+        }));
+      let linked: Workspace | null = null;
+      if (workspaceId !== null) {
+        const { workspace } = yield* get(workspaceId);
+        if (workspace.projectId !== projectId) {
+          return yield* workspaceError("invalid-state", "This workspace is in another project.");
+        }
+        if (workspace.status === "archived") {
+          return yield* workspaceError("invalid-state", "Restore this workspace first.");
+        }
+        linked = yield* setLink(workspaceId, number);
+      }
+      const previous = snapshot().filter(
+        (workspace) =>
+          workspace.id !== workspaceId &&
+          workspace.projectId === projectId &&
+          workspace[field] === number,
+      );
+      yield* Effect.forEach(previous, ({ id }) => setLink(id, null), { discard: true });
+      return linked;
+    },
+  );
+
   const setProjectScripts: WorkspaceService["Service"]["setProjectScripts"] = Effect.fn(
     "WorkspaceService.setProjectScripts",
   )(function* (scripts: ProjectWorkspaceScripts) {
@@ -2183,6 +2222,7 @@ export const make = Effect.gen(function* () {
     updateFromBase: updateFromBaseNow,
     autoUpdateFromBase,
     runProjectScript,
+    linkItem,
     setProjectScripts,
     listIssues,
     listPullRequests,

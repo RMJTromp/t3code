@@ -11,6 +11,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../../components/ui/dialog";
+import { WorkspaceLinkDialog } from "../inbox/WorkspaceLinkDialog";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { closeWorkspaceDialog, useForkWorkspaceDialogs } from "./dialogStore";
 import { forkWorkspaceEnvironment, useEnvironmentWorkspaces, useWorkspaceLog } from "./state";
@@ -38,6 +39,7 @@ export function ForkWorkspaceDialogHost() {
         </>
       ) : null}
       {dialogs.newWorkspace ? <NewWorkspaceComposer preset={dialogs.newWorkspace} /> : null}
+      {dialogs.linkItem ? <WorkspaceLinkDialog target={dialogs.linkItem} /> : null}
       {dialogs.log ? <WorkspaceLogDialog target={dialogs.log} /> : null}
     </>
   );

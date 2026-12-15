@@ -4,6 +4,8 @@ import {
   type EnvironmentId,
   type OrchestrationV2AppThreadLineage,
   type ProjectId,
+  type RepositoryIdentity,
+  type ThreadLinkedPullRequest,
   type Workspace,
   type WorkspaceIssue,
   type WorkspaceLogEvent,
@@ -318,6 +320,18 @@ export function workspaceLastActivity(
     const at = threadLastTurnAt(thread);
     return at > latest ? at : latest;
   }, remembered);
+}
+
+/** A hand-linked pull request, for the row's icon when none was found on the branch. */
+export function workspaceLinkedPullRequest(
+  workspace: Pick<Workspace, "projectId" | "linkedPullRequestNumber">,
+  identity: RepositoryIdentity | null | undefined,
+): ThreadLinkedPullRequest | null {
+  const number = workspace.linkedPullRequestNumber;
+  if (number === null || identity?.provider !== "github") return null;
+  const repository = `${identity.owner}/${identity.name}`;
+  const webUrl = identity.webUrl ?? `https://github.com/${repository}`;
+  return { projectId: workspace.projectId, repository, number, url: `${webUrl}/pull/${number}` };
 }
 
 /** "3h ago" → "3h", "just now" → "now", as upstream's sidebar shortens it. */

@@ -1,4 +1,5 @@
 export * from "./fork/workspaces.ts"; // fork:workspaces
+export * from "./fork/inbox.ts"; // fork:inbox
 export * from "./baseSchemas.ts";
 export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";

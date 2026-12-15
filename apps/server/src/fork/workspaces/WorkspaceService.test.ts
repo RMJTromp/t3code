@@ -827,6 +827,8 @@ describe("WorkspaceService", () => {
         behindBy: null,
         behindRemoteBy: null,
         mergeAgentThreadId: null,
+        linkedIssueNumber: null,
+        linkedPullRequestNumber: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -897,6 +899,8 @@ describe("WorkspaceService", () => {
         behindBy: null,
         behindRemoteBy: null,
         mergeAgentThreadId: null,
+        linkedIssueNumber: null,
+        linkedPullRequestNumber: null,
       };
       yield* store.save({ workspace: base, archivedThreadIds: [], log: "" });
       yield* store.save({
@@ -917,6 +921,67 @@ describe("WorkspaceService", () => {
       assert.equal(byId.get(WorkspaceId.make("ws-creating"))?.pendingOperation, "create");
       // Its folder is already gone, so the archive had finished.
       assert.equal(byId.get(WorkspaceId.make("ws-archiving"))?.status, "archived");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.effect("moves an item to the workspace it is linked to, and unlinks it everywhere", () => {
+    const fixture = makeFixture();
+    const record = (name: string, projectId = fixture.projectId) => ({
+      workspace: {
+        id: WorkspaceId.make(`ws-${name}`),
+        projectId,
+        name,
+        worktreePath: NodePath.join(fixture.root, name),
+        branch: name,
+        baseRef: "main",
+        status: "failed" as const,
+        pendingOperation: null,
+        error: null,
+        lastScript: null,
+        setupTerminal: null,
+        runningScripts: [],
+        setupPending: false,
+        checkout: { type: "new" as const, startFromOrigin: true },
+        createdAt: "2026-10-19T00:00:00.000Z",
+        archivedAt: null,
+        lastTurnAt: null,
+        behindBy: null,
+        behindRemoteBy: null,
+        mergeAgentThreadId: null,
+        linkedIssueNumber: 7,
+        linkedPullRequestNumber: 7,
+      },
+      archivedThreadIds: [],
+      log: "",
+    });
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(record("oslo"));
+      yield* store.save(record("elsewhere", ProjectId.make("other-project")));
+      const lima = record("lima");
+      yield* store.save({
+        ...lima,
+        workspace: { ...lima.workspace, linkedIssueNumber: 3, linkedPullRequestNumber: null },
+      });
+      const service = yield* WorkspaceService.make;
+      const links = Effect.map(service.list, (workspaces) =>
+        Object.fromEntries(
+          workspaces.map(({ name, linkedIssueNumber, linkedPullRequestNumber }) => [
+            name,
+            [linkedIssueNumber, linkedPullRequestNumber],
+          ]),
+        ),
+      );
+      const item = { projectId: fixture.projectId, kind: "issue" as const, number: 7 };
+
+      yield* service.linkItem({ ...item, workspaceId: lima.workspace.id });
+      assert.deepEqual(yield* links, { oslo: [null, 7], lima: [7, null], elsewhere: [7, 7] });
+
+      yield* service.linkItem({ ...item, workspaceId: null });
+      assert.deepEqual(yield* links, { oslo: [null, 7], lima: [null, null], elsewhere: [7, 7] });
     }).pipe(
       Effect.scoped,
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
@@ -991,6 +1056,8 @@ describe("WorkspaceService", () => {
           behindBy: null,
           behindRemoteBy: null,
           mergeAgentThreadId: null,
+          linkedIssueNumber: null,
+          linkedPullRequestNumber: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1047,6 +1114,8 @@ describe("WorkspaceService", () => {
         behindBy: null,
         behindRemoteBy: null,
         mergeAgentThreadId: null,
+        linkedIssueNumber: null,
+        linkedPullRequestNumber: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1171,6 +1240,8 @@ describe("WorkspaceService", () => {
         behindBy: null,
         behindRemoteBy: null,
         mergeAgentThreadId: null,
+        linkedIssueNumber: null,
+        linkedPullRequestNumber: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1241,6 +1312,8 @@ describe("WorkspaceService", () => {
         behindBy: null,
         behindRemoteBy: null,
         mergeAgentThreadId: null,
+        linkedIssueNumber: null,
+        linkedPullRequestNumber: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1332,6 +1405,8 @@ describe("WorkspaceService", () => {
           behindBy: 2,
           behindRemoteBy: null,
           mergeAgentThreadId: null,
+          linkedIssueNumber: null,
+          linkedPullRequestNumber: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1538,6 +1613,8 @@ describe("WorkspaceService", () => {
               behindBy: null,
               behindRemoteBy: null,
               mergeAgentThreadId: null,
+              linkedIssueNumber: null,
+              linkedPullRequestNumber: null,
             },
             archivedThreadIds: [],
             log: "",
@@ -1623,6 +1700,8 @@ describe("WorkspaceService", () => {
           behindBy: 0,
           behindRemoteBy: null,
           mergeAgentThreadId: null,
+          linkedIssueNumber: null,
+          linkedPullRequestNumber: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1708,6 +1787,8 @@ describe("WorkspaceService", () => {
             behindBy: 0,
             behindRemoteBy: null,
             mergeAgentThreadId: null,
+            linkedIssueNumber: null,
+            linkedPullRequestNumber: null,
           },
           archivedThreadIds: [],
           log: "",
@@ -1772,6 +1853,8 @@ describe("WorkspaceService", () => {
         behindBy: 0,
         behindRemoteBy: null,
         mergeAgentThreadId: null,
+        linkedIssueNumber: null,
+        linkedPullRequestNumber: null,
       },
       archivedThreadIds: [],
       log: "",

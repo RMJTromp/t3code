@@ -6,6 +6,7 @@ import {
 import {
   FORK_WORKSPACE_WS_METHODS,
   type EnvironmentId,
+  type InboxCounts,
   type ProjectId,
   type ProjectWorkspaceScripts,
   type Workspace,
@@ -54,6 +55,27 @@ const environmentWorkspacesAtom = Atom.family((environmentId: EnvironmentId) =>
     });
   }).pipe(Atom.withLabel(`fork:environment-workspaces:${environmentId}`)),
 );
+
+const EMPTY_INBOX_COUNTS: ReadonlyArray<InboxCounts> = [];
+
+const environmentInboxCountsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): ReadonlyArray<InboxCounts> => {
+    const result = get(forkWorkspaceEnvironment.workspaces({ environmentId, input: {} }));
+    return Option.match(AsyncResult.value(result), {
+      onNone: () => EMPTY_INBOX_COUNTS,
+      onSome: (state) => state.inbox,
+    });
+  }).pipe(Atom.withLabel(`fork:environment-inbox-counts:${environmentId}`)),
+);
+
+/** What needs the viewer on one project's GitHub; null until the server's poller has looked. */
+export function useInboxCounts(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+): InboxCounts | null {
+  const all = useAtomValue(environmentInboxCountsAtom(environmentId));
+  return all.find((entry) => entry.projectId === projectId) ?? null;
+}
 
 const EMPTY_PROJECT_SCRIPTS: ReadonlyArray<ProjectWorkspaceScripts> = [];
 const EMPTY_PROJECT_SCRIPTS_ATOM = Atom.make(EMPTY_PROJECT_SCRIPTS).pipe(

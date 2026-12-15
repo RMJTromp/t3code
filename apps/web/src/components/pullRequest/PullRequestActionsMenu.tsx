@@ -58,7 +58,7 @@ import {
 } from "./pullRequestDetail.logic";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import type { PickableEnvironment } from "./pullRequestProjectAssignment.logic";
-import { PullRequestThreadLinks } from "./PullRequestThreadLinks";
+import { PullRequestWorkspaceLinks as PullRequestThreadLinks } from "~/fork/inbox/WorkspaceLinks"; // fork:inbox
 import { useInlineActionConfirm } from "./useInlineActionConfirm";
 
 import { changeRequestTermKind } from "./changeRequestTerm";

@@ -20,6 +20,7 @@ import {
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 import { OrchestrationMessageContext } from "../composerContext.ts";
+import { InboxCounts, InboxItemKind, InboxResult, InboxScope, InboxState } from "./inbox.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import { RuntimeMode } from "../providerPolicy.ts";
 
@@ -128,6 +129,14 @@ export const Workspace = Schema.Struct({
   mergeAgentThreadId: Schema.NullOr(ThreadId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** The GitHub issue this workspace was started for, or linked to later. */
+  linkedIssueNumber: Schema.NullOr(PositiveInt).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** A pull request linked by hand; one on its branch or checkout belongs to it without this. */
+  linkedPullRequestNumber: Schema.NullOr(PositiveInt).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type Workspace = typeof Workspace.Type;
 
@@ -187,6 +196,7 @@ export const WorkspaceCreateInput = Schema.Struct({
   ),
   /** Starts `setupThreadId` as a chat with this message, held until setup finishes. */
   firstMessage: Schema.optional(WorkspaceFirstMessage),
+  linkedIssueNumber: Schema.optional(PositiveInt),
 });
 export type WorkspaceCreateInput = typeof WorkspaceCreateInput.Type;
 
@@ -200,6 +210,15 @@ export const WorkspaceArchiveInput = Schema.Struct({
   ignoreScriptFailure: Schema.optional(Schema.Boolean),
 });
 export type WorkspaceArchiveInput = typeof WorkspaceArchiveInput.Type;
+
+/** Moves an issue or pull request to one workspace of its project; null only unlinks it. */
+export const WorkspaceLinkItemInput = Schema.Struct({
+  projectId: ProjectId,
+  kind: InboxItemKind,
+  number: PositiveInt,
+  workspaceId: Schema.NullOr(WorkspaceId),
+});
+export type WorkspaceLinkItemInput = typeof WorkspaceLinkItemInput.Type;
 
 export const WorkspaceRunScriptInput = Schema.Struct({
   workspaceId: WorkspaceId,
@@ -240,6 +259,7 @@ export const WorkspaceCommand = Schema.Union([
   Schema.Struct({ type: Schema.Literal("unarchive"), ...WorkspaceRefInput.fields }),
   Schema.Struct({ type: Schema.Literal("retry"), ...WorkspaceRefInput.fields }),
   Schema.Struct({ type: Schema.Literal("runScript"), ...WorkspaceRunScriptInput.fields }),
+  Schema.Struct({ type: Schema.Literal("linkItem"), ...WorkspaceLinkItemInput.fields }),
   /** Merges origin's latest `baseRef` into the branch. */
   Schema.Struct({ type: Schema.Literal("updateFromBase"), ...WorkspaceRefInput.fields }),
   Schema.Struct({ type: Schema.Literal("setProjectScripts"), scripts: ProjectWorkspaceScripts }),
@@ -250,6 +270,21 @@ export const WorkspaceCommand = Schema.Union([
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   }),
   Schema.Struct({ type: Schema.Literal("readIssue"), projectId: ProjectId, number: PositiveInt }),
+  Schema.Struct({
+    type: Schema.Literal("inbox"),
+    projectId: ProjectId,
+    scope: InboxScope,
+    state: InboxState,
+    /** Skip the short-lived cache, as an explicit refresh does. */
+    refresh: Schema.optional(Schema.Boolean),
+  }),
+  /** Marks an item read up to now, which clears its new-activity attention. */
+  Schema.Struct({
+    type: Schema.Literal("inboxSeen"),
+    projectId: ProjectId,
+    kind: InboxItemKind,
+    number: PositiveInt,
+  }),
 ]);
 export type WorkspaceCommand = typeof WorkspaceCommand.Type;
 
@@ -268,12 +303,14 @@ export const WorkspaceCommandResult = Schema.Struct({
   mergeSource: Schema.optional(WorkspaceMergeSource),
   issues: Schema.optional(Schema.Array(WorkspaceIssue)),
   pullRequests: Schema.optional(Schema.Array(WorkspacePullRequest)),
+  inbox: Schema.optional(InboxResult),
 });
 export type WorkspaceCommandResult = typeof WorkspaceCommandResult.Type;
 
 export const WorkspaceStateEvent = Schema.Struct({
   workspaces: Schema.Array(Workspace),
   projectScripts: Schema.Array(ProjectWorkspaceScripts),
+  inbox: Schema.Array(InboxCounts).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type WorkspaceStateEvent = typeof WorkspaceStateEvent.Type;
 

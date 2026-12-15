@@ -137,6 +137,7 @@ export interface WorkspaceCreateOptions {
   readonly reviewComments?: ReadonlyArray<ReviewCommentContext>;
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  readonly linkedIssueNumber?: number;
 }
 
 /**
@@ -179,6 +180,9 @@ export function useCreateWorkspace() {
         ...(options.baseRef === undefined ? {} : { baseRef: options.baseRef }),
         ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
         ...(firstMessage === undefined ? {} : { firstMessage }),
+        ...(options.linkedIssueNumber === undefined
+          ? {}
+          : { linkedIssueNumber: options.linkedIssueNumber }),
       },
     });
     const workspace = result._tag === "Success" ? result.value.workspace : null;

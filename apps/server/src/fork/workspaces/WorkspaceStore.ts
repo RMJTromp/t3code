@@ -66,6 +66,28 @@ const FORK_MIGRATIONS: ReadonlyArray<{
       )
     `,
   },
+  {
+    name: "003_fork_inbox_seen",
+    run: (sql) =>
+      sql`
+        CREATE TABLE IF NOT EXISTS fork_inbox_seen (
+          repository TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          number INTEGER NOT NULL,
+          seen_at TEXT NOT NULL,
+          PRIMARY KEY (repository, kind, number)
+        )
+      `.pipe(
+        Effect.andThen(
+          sql`
+            CREATE TABLE IF NOT EXISTS fork_inbox_baselines (
+              repository TEXT PRIMARY KEY,
+              baseline_at TEXT NOT NULL
+            )
+          `,
+        ),
+      ),
+  },
 ];
 
 const decodeWorkspace = Schema.decodeUnknownEffect(Schema.fromJsonString(Workspace));

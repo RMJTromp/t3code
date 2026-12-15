@@ -53,7 +53,11 @@ import { useReadIssue } from "./github";
 import { NewWorkspacePromptEditor } from "./NewWorkspacePromptEditor";
 import { formatIssueForPrompt } from "./logic";
 import { TargetBranchPicker } from "./TargetBranchPicker";
-import { closeWorkspaceDialog } from "./dialogStore";
+import {
+  closeWorkspaceDialog,
+  type NewWorkspacePreset,
+  type NewWorkspaceSeed,
+} from "./dialogStore";
 import { useCreateWorkspace } from "./useOpenWorkspace";
 
 type Project = ReturnType<typeof useProjects>[number];
@@ -65,11 +69,7 @@ const projectKey = (project: { environmentId: EnvironmentId; id: ProjectId }) =>
  * The new-workspace dialog, shaped like the chat composer: what to work on,
  * where it branches from or what it checks out, and the first chat's model.
  */
-export function NewWorkspaceComposer({
-  preset,
-}: {
-  preset: { environmentId: EnvironmentId | null; projectId: ProjectId | null };
-}) {
+export function NewWorkspaceComposer({ preset }: { preset: NewWorkspacePreset }) {
   const projects = useProjects().filter((project) => project.isScratch !== true);
   const [selectedKey, setSelectedKey] = useState(() =>
     preset.environmentId && preset.projectId
@@ -80,6 +80,10 @@ export function NewWorkspaceComposer({
     projects.find((candidate) => projectKey(candidate) === selectedKey) ??
     (projects.length === 1 ? projects[0] : undefined);
   const close = () => closeWorkspaceDialog("newWorkspace");
+  const presetKey =
+    preset.environmentId && preset.projectId
+      ? projectKey({ environmentId: preset.environmentId, id: preset.projectId })
+      : null;
 
   return (
     <Dialog
@@ -97,6 +101,9 @@ export function NewWorkspaceComposer({
             projects={projects}
             onProjectChange={(next) => setSelectedKey(projectKey(next))}
             onCreated={close}
+            {...(preset.seed !== undefined && projectKey(project) === presetKey
+              ? { seed: preset.seed }
+              : {})}
           />
         ) : (
           <div className="flex flex-col items-start gap-3 p-4">
@@ -160,11 +167,13 @@ function ProjectComposer({
   projects,
   onProjectChange,
   onCreated,
+  seed,
 }: {
   project: Project;
   projects: ReadonlyArray<Project>;
   onProjectChange: (project: Project) => void;
   onCreated: () => void;
+  seed?: NewWorkspaceSeed;
 }) {
   const m = useMessages();
   const { environmentId } = project;
@@ -173,10 +182,10 @@ function ProjectComposer({
   const projectSettings = resolveProjectSettings(settings, project.id, project).settings;
   const createWorkspace = useCreateWorkspace();
 
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(seed?.prompt ?? "");
   const [creating, setCreating] = useState(false);
-  const [checkout, setCheckout] = useState<CheckoutChoice | null>(null);
-  const [issue, setIssue] = useState<WorkspaceIssue | null>(null);
+  const [checkout, setCheckout] = useState<CheckoutChoice | null>(seed?.checkout ?? null);
+  const [issue, setIssue] = useState<WorkspaceIssue | null>(seed?.issue ?? null);
   // Records behind `#` pull request chips in the prompt; ChatView sends them with it.
   const [reviewComments, setReviewComments] = useState<ReadonlyArray<ReviewCommentContext>>([]);
   // The markdown appended for the attached issue, so detaching removes exactly it.
@@ -289,6 +298,7 @@ function ProjectComposer({
       ),
       ...(selection ? { modelSelection: selection } : {}),
       runtimeMode,
+      ...(issue === null ? {} : { linkedIssueNumber: issue.number }),
     });
     setCreating(false);
     if (workspace !== null) onCreated();

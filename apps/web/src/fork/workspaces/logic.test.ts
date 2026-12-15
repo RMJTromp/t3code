@@ -43,6 +43,8 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     behindBy: null,
     behindRemoteBy: null,
     mergeAgentThreadId: null,
+    linkedIssueNumber: null,
+    linkedPullRequestNumber: null,
     ...overrides,
   };
 }

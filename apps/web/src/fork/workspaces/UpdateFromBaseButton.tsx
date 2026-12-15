@@ -76,7 +76,7 @@ function useUpdateFromBase() {
       toastManager.add({
         type: "info",
         title: `${sourceRef} conflicts with ${workspace.name}`,
-        description: "An agent is merging it in a new chat.",
+        description: "An agent is merging it in the background.",
       });
       return;
     }
@@ -85,7 +85,7 @@ function useUpdateFromBase() {
     if (opened === null) return;
     useComposerDraftStore
       .getState()
-      .setPrompt(opened.draftId, workspaceMergePrompt(source, { push: false }));
+      .setPrompt(opened.draftId, workspaceMergePrompt(source, { push: false, autonomous: false }));
     toastManager.add({
       type: "info",
       title: `${sourceRef} conflicts with ${workspace.name}`,

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  MessageId,
   normalizeWorkspacePath,
   WorkspaceError,
   WorkspaceId,
@@ -783,6 +784,63 @@ export const make = Effect.gen(function* () {
       Effect.map((merged) => merged.ok),
     );
 
+  /** HEAD when it only merged the target branch in, so the next target merge can replace it. */
+  const replaceableBaseMerge = Effect.fn("WorkspaceService.replaceableBaseMerge")(function* (
+    cwd: string,
+    base: WorkspaceMergeSource,
+    options: { readonly push: boolean },
+  ) {
+    const parents = yield* runGit(cwd, ["rev-list", "--parents", "-n", "1", "HEAD"]);
+    const [head, branchParent, mergedParent, ...extra] = parents.stdout.split(" ");
+    if (!parents.ok || head === undefined || branchParent === undefined) return null;
+    if (mergedParent === undefined || extra.length > 0) return null;
+    const fromBase = yield* runGit(cwd, [
+      "merge-base",
+      "--is-ancestor",
+      mergedParent,
+      remoteRefOf(base),
+    ]);
+    if (!fromBase.ok) return null;
+    const published = yield* runGit(cwd, ["merge-base", "--is-ancestor", "HEAD", "@{upstream}"]);
+    if (published.ok && !options.push) return null;
+    return { head, branchParent, published: published.ok };
+  });
+
+  /**
+   * Merges the target branch, folding a previous target merge at HEAD into the new one so
+   * repeated updates leave a single merge commit. The tree is the plain merge's, so whatever
+   * the previous merge resolved stays resolved.
+   */
+  const mergeBaseIn = Effect.fn("WorkspaceService.mergeBaseIn")(function* (
+    cwd: string,
+    base: WorkspaceMergeSource,
+    options: { readonly push: boolean },
+  ) {
+    const previous = yield* replaceableBaseMerge(cwd, base, options);
+    if (!(yield* mergeIn(cwd, base))) return { merged: false, replaced: null };
+    if (previous === null) return { merged: true, replaced: null };
+    const merge = yield* runGit(cwd, ["rev-parse", "HEAD"]);
+    const message = yield* runGit(cwd, ["log", "-1", "--format=%B", "HEAD"]);
+    if (!merge.ok || !message.ok) return { merged: true, replaced: null };
+    const folded = yield* runGit(cwd, [
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      previous.branchParent,
+      "-p",
+      remoteRefOf(base),
+      "-m",
+      message.stdout,
+    ]);
+    if (!folded.ok || !(yield* runGit(cwd, ["reset", "--soft", folded.stdout])).ok) {
+      return { merged: true, replaced: null };
+    }
+    return {
+      merged: true,
+      replaced: previous.published ? { published: previous.head, unfolded: merge.stdout } : null,
+    };
+  });
+
   /**
    * Pulls what others pushed to the branch, then merges the target branch. Pushes the merge
    * when the pull request is open and the merges are all there is to push, so a merge never
@@ -827,14 +885,20 @@ export const make = Effect.gen(function* () {
         let outcome: WorkspaceUpdateOutcome = "up-to-date";
         let push = false;
         let conflicting: WorkspaceMergeSource | null = null;
+        let replaced: { readonly published: string; readonly unfolded: string } | null = null;
+        const cwd = workspace.worktreePath;
         if (sources.length > 0) {
-          const cwd = workspace.worktreePath;
           const status = yield* runGit(cwd, ["status", "--porcelain"]);
           push =
             isOpen(pr) && status.ok && status.stdout === "" && !(yield* hasUnpushedCommits(cwd));
           for (const source of sources) {
-            if (yield* mergeIn(cwd, source)) {
+            const merge =
+              source === base
+                ? yield* mergeBaseIn(cwd, source, { push })
+                : { merged: yield* mergeIn(cwd, source), replaced: null };
+            if (merge.merged) {
               outcome = "updated";
+              replaced = merge.replaced;
               continue;
             }
             outcome = "needs-agent";
@@ -842,7 +906,13 @@ export const make = Effect.gen(function* () {
             break;
           }
         }
-        const pushed = outcome === "updated" && push && (yield* pushBranch(workspace));
+        const pushed =
+          outcome === "updated" &&
+          push &&
+          (yield* pushBranch(workspace, replaced === null ? {} : { lease: replaced.published }));
+        if (!pushed && replaced !== null) {
+          yield* runGit(cwd, ["reset", "--soft", replaced.unfolded]);
+        }
         if (outcome === "updated" && push && !pushed) {
           yield* Effect.logWarning("workspace merged its target branch but could not push", {
             workspaceId,
@@ -938,8 +1008,14 @@ export const make = Effect.gen(function* () {
       Effect.map((result) => !result.ok || result.stdout !== "0"),
     );
 
-  /** Pushes to the branch's own upstream, which for a checked-out fork PR is not origin. */
-  const pushBranch = Effect.fn("WorkspaceService.pushBranch")(function* (workspace: Workspace) {
+  /**
+   * Pushes to the branch's own upstream, which for a checked-out fork PR is not origin. With a
+   * lease it replaces that remote commit, and only that one.
+   */
+  const pushBranch = Effect.fn("WorkspaceService.pushBranch")(function* (
+    workspace: Workspace,
+    options: { readonly lease?: string } = {},
+  ) {
     const cwd = workspace.worktreePath;
     const branch = yield* runGit(cwd, ["symbolic-ref", "--short", "HEAD"]);
     if (!branch.ok) return false;
@@ -952,7 +1028,14 @@ export const make = Effect.gen(function* () {
     const pushed = yield* processRunner
       .run({
         command: "git",
-        args: ["push", remote.stdout, `HEAD:${merge.stdout}`],
+        args: [
+          "push",
+          ...(options.lease === undefined
+            ? []
+            : [`--force-with-lease=${merge.stdout}:${options.lease}`]),
+          remote.stdout,
+          `HEAD:${merge.stdout}`,
+        ],
         cwd,
         timeout: "2 minutes",
         env: { GIT_TERMINAL_PROMPT: "0" },
@@ -967,6 +1050,16 @@ export const make = Effect.gen(function* () {
     members: ReadonlyArray<OrchestrationV2ThreadShell>,
     push: boolean,
   ) {
+    const text = workspaceMergePrompt(source, { push, autonomous: true });
+    const reused = yield* reuseMergeAgent(workspace, text).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("workspace merge agent not reused", {
+          workspaceId: workspace.id,
+          cause,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    if (reused !== null) return reused;
     // The newest chat's model and access; plan mode would only describe the merge.
     const latest = members
       .filter((shell) => isWorkspaceChat(workspace, shell))
@@ -996,11 +1089,46 @@ export const make = Effect.gen(function* () {
         worktreePath: workspace.worktreePath,
         ...(workspace.branch === null ? {} : { branch: workspace.branch }),
       },
-      initialMessage: { text: workspaceMergePrompt(source, { push }), attachments: [] },
+      initialMessage: { text, attachments: [] },
       createdBy: "system",
       creationSource: "server",
     });
+    yield* update(workspace.id, (record) => ({
+      ...record,
+      workspace: { ...record.workspace, mergeAgentThreadId: launched.threadId },
+    }));
     return launched.threadId;
+  });
+
+  /** Sends the next merge to the workspace's merge chat, reopening it if it was closed. */
+  const reuseMergeAgent = Effect.fn("WorkspaceService.reuseMergeAgent")(function* (
+    workspace: Workspace,
+    text: string,
+  ) {
+    const threadId = workspace.mergeAgentThreadId;
+    if (threadId === null) return null;
+    const shell = yield* threads.getThreadShell(threadId);
+    if (shell === null || isBusy(shell)) return null;
+    if (shell.archivedAt !== null) {
+      yield* threads.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make(`fork-merge-agent-unarchive:${yield* newId}`),
+        threadId,
+      });
+    }
+    const id = yield* newId;
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`fork-merge-agent:${workspace.id}:${id}`),
+      messageId: MessageId.make(`fork-merge-agent:${id}`),
+      threadId,
+      text,
+      attachments: [],
+      createdBy: "system",
+      creationSource: "server",
+      dispatchMode: { type: "start_immediately" },
+    });
+    return threadId;
   });
 
   // The target commit each workspace last tried, so a failure is not retried until it moves.
@@ -1110,6 +1238,7 @@ export const make = Effect.gen(function* () {
     if (shell === null) return;
     for (const { workspace } of Array.from(records.values())) {
       if (workspace.status === "archived" || !isWorkspaceChat(workspace, shell)) continue;
+      if (shell.id === workspace.mergeAgentThreadId) continue;
       if (workspace.lastTurnAt !== null && workspace.lastTurnAt >= at) continue;
       yield* update(workspace.id, (record) =>
         record.workspace.lastTurnAt !== null && record.workspace.lastTurnAt >= at
@@ -1437,6 +1566,7 @@ export const make = Effect.gen(function* () {
           lastTurnAt: null,
           behindBy: null,
           behindRemoteBy: null,
+          mergeAgentThreadId: null,
         };
         yield* put({ workspace, archivedThreadIds: [], log: "" });
         yield* fork(workspace.id, "Creating the workspace", provision(workspace.id));

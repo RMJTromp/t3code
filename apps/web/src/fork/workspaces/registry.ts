@@ -34,6 +34,15 @@ export function readEnvironmentWorkspaces(
   return reader(environmentId);
 }
 
+/** Merge chats the server runs on its own; they stay out of lists and completion alerts. */
+export function forkHiddenThreadIds(environmentId: EnvironmentId): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const workspace of readEnvironmentWorkspaces(environmentId) ?? []) {
+    if (workspace.mergeAgentThreadId !== null) ids.add(workspace.mergeAgentThreadId);
+  }
+  return ids;
+}
+
 /** Upstream's delete flow offers to remove a thread's worktree; never a workspace's. */
 export function forkReleasableWorktree(
   environmentId: EnvironmentId,

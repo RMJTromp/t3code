@@ -124,6 +124,10 @@ export const Workspace = Schema.Struct({
    * `baseRef`, so adding `behindBy` never counts a commit twice; null until first counted.
    */
   behindRemoteBy: Schema.NullOr(Schema.Int).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** The chat that resolves merge conflicts, reused for each one and left out of the sidebar. */
+  mergeAgentThreadId: Schema.NullOr(ThreadId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type Workspace = typeof Workspace.Type;
 
@@ -362,7 +366,7 @@ export function isWorkspaceScriptTerminalId(terminalId: string): boolean {
 /** What a merge agent is told when the target branch, or the branch's own remote, conflicts. */
 export function workspaceMergePrompt(
   source: WorkspaceMergeSource,
-  options: { readonly push: boolean },
+  options: { readonly push: boolean; readonly autonomous: boolean },
 ): string {
   const ref = `${source.remote}/${source.branch}`;
   return [
@@ -371,5 +375,11 @@ export function workspaceMergePrompt(
     options.push
       ? "Run the checks that cover the conflicted files, commit the merge, then push the branch so its pull request updates."
       : "Run the checks that cover the conflicted files, then commit the merge.",
+    ...(options.autonomous
+      ? [
+          "You are working autonomously: nobody reads this chat or answers questions, so never ask the user anything or wait for a reply.",
+          "If a conflict can only be resolved by a product decision, or resolving it risks losing either side's work, do not guess: run `git merge --abort`, leave the branch as it was, and end with one short line naming what blocked the merge.",
+        ]
+      : []),
   ].join("\n");
 }

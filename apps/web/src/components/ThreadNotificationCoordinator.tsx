@@ -37,6 +37,7 @@ import {
   busySubagentOwnerIds,
   forkSuppressesCompletion,
 } from "../fork/workspaces/notificationHold"; // fork:workspaces
+import { forkHiddenThreadIds } from "../fork/workspaces/registry"; // fork:workspaces
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
   resolveThreadListStatus,
@@ -309,6 +310,7 @@ export function startThreadNotifications(
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const busySubagentOwners = busySubagentOwnerIds(threads); // fork:workspaces
+    const forkHidden = forkHiddenThreadIds(environmentId); // fork:workspaces
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       if (
@@ -322,7 +324,7 @@ export function startThreadNotifications(
       }
       const prior = previous.get(rawThread.id);
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
-      const forkSuppress = forkSuppressesCompletion(rawThread, busySubagentOwners); // fork:workspaces
+      const forkSuppress = forkSuppressesCompletion(rawThread, busySubagentOwners, forkHidden); // fork:workspaces
       if (
         !entry.reconnecting &&
         prior?.raw === rawThread &&

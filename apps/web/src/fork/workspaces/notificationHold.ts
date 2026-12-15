@@ -83,7 +83,8 @@ export function busySubagentOwnerIds<T extends RawThreadHoldInput>(
 
 /**
  * Suppresses completion notifications (never approval/input alerts) when the thread is a
- * remote delegated subagent or is still waiting on background commands or subagents.
+ * remote delegated subagent, a hidden merge chat, or is still waiting on background commands
+ * or subagents.
  */
 export function forkSuppressesCompletion(
   thread: Pick<
@@ -91,9 +92,11 @@ export function forkSuppressesCompletion(
     "id" | "delegatedFrom" | "activeRunId" | "blockedOnThreadWait" | "pendingBackgroundTasks"
   >,
   busySubagentOwners: ReadonlySet<ThreadId>,
+  hiddenThreadIds: ReadonlySet<string> = new Set(),
 ): boolean {
   return (
     thread.delegatedFrom != null ||
+    hiddenThreadIds.has(thread.id) ||
     busySubagentOwners.has(thread.id) ||
     (thread.activeRunId !== null && thread.blockedOnThreadWait === true) ||
     hasHoldingPendingWork(thread.pendingBackgroundTasks)

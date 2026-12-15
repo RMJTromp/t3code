@@ -117,13 +117,14 @@ export function subagentsByEnvironment<
 /** A workspace's chats are its project's threads that run in its folder. */
 export function threadsForWorkspace<T extends WorkspaceThreadCandidate>(
   threads: ReadonlyArray<T>,
-  workspace: Pick<Workspace, "projectId" | "worktreePath">,
+  workspace: Pick<Workspace, "projectId" | "worktreePath" | "mergeAgentThreadId">,
 ): ReadonlyArray<T> {
   return threads
     .filter(
       (thread) =>
         thread.archivedAt === null &&
         isUserChat(thread) &&
+        thread.id !== workspace.mergeAgentThreadId &&
         thread.projectId === workspace.projectId &&
         sameWorkspacePath(thread.worktreePath, workspace.worktreePath),
     )

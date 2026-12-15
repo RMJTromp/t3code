@@ -1,4 +1,4 @@
-import { ProjectId, WorkspaceId, type Workspace } from "@t3tools/contracts";
+import { ProjectId, ThreadId, WorkspaceId, type Workspace } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -42,6 +42,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     lastTurnAt: null,
     behindBy: null,
     behindRemoteBy: null,
+    mergeAgentThreadId: null,
     ...overrides,
   };
 }
@@ -77,14 +78,14 @@ describe("threadsForWorkspace", () => {
       thread("helper", "/worktrees/repo/oslo", { subagentOf: "earlier" }),
       thread("root", "/repo"),
       thread("root-helper", "/repo", { subagentOf: "root" }),
+      thread("merge", "/worktrees/repo/oslo"),
     ];
-    expect(threadsForWorkspace(threads, workspace()).map((entry) => entry.id)).toEqual([
+    const oslo = workspace({ mergeAgentThreadId: ThreadId.make("merge") });
+    expect(threadsForWorkspace(threads, oslo).map((entry) => entry.id)).toEqual([
       "earlier",
       "later",
     ]);
-    expect(unassignedProjectThreads(threads, projectId, [workspace()]).map((t) => t.id)).toEqual([
-      "root",
-    ]);
+    expect(unassignedProjectThreads(threads, projectId, [oslo]).map((t) => t.id)).toEqual(["root"]);
   });
 
   it("finds the user chat behind nested subagents", () => {

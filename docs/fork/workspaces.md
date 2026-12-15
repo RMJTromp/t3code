@@ -102,18 +102,26 @@ branch every few minutes and recounts after each reply.
 Click it to merge origin's latest target branch into the workspace's branch. It merges rather
 than rebases, so a branch you already pushed or opened a pull request for stays intact. Wait for
 the workspace's agents to finish first. If the merge conflicts, or your uncommitted changes are in
-the way, T3 Code undoes it and starts a new chat in which an agent merges and resolves the
-conflicts.
+the way, T3 Code undoes it and opens the workspace's merge chat, where an agent merges and
+resolves the conflicts.
 
 A workspace whose branch has an open pull request that is ready for review (not a draft) stays up
 to date by itself. Once the branch has been behind for five minutes, so a run of merges on the
 target lands as one, T3 Code merges the target branch in and pushes, so the pull request updates.
 It merges at most once every 15 minutes, and only while nothing is happening in the workspace (no
 agent or subagent working, no command running, no uncommitted files, no commits you haven't
-pushed). If the merge conflicts, a new chat opens in the workspace with an agent that
-merges, resolves, commits, and pushes. Each new commit on the target branch is tried once, so a
-failed push or merge waits for the next one. This needs the GitHub CLI (`gh`) on the machine
-running T3 Code.
+pushed). If the merge conflicts, an agent merges, resolves, commits, and pushes in the
+workspace's merge chat. Each new commit on the target branch is tried once, so a failed push or
+merge waits for the next one. This needs the GitHub CLI (`gh`) on the machine running T3 Code.
+
+Each workspace has one merge chat, reused for every conflict and kept out of the sidebar, its chat
+tabs, and completion notifications; you still get a notification if it needs an approval. Its
+agent works without you: when a conflict needs a decision only you can make, it aborts the merge
+and leaves the branch as it was. Updating by hand opens the merge chat so you can watch.
+
+A merge that lands on top of an earlier target-branch merge replaces it, so the branch carries a
+single merge commit instead of one per update. An earlier merge that is already pushed is only
+replaced when the update pushes too, with a force push that fails if anyone else pushed since.
 
 Once the pull request merges, T3 Code settles the workspace's chats and archives the workspace,
 running its archive script, within about five minutes. It waits while an agent is still working,

@@ -557,6 +557,7 @@ function ClosedChatsMenu({
     .filter(
       (thread) =>
         isUserChat(thread) &&
+        thread.id !== workspace.mergeAgentThreadId &&
         thread.projectId === workspace.projectId &&
         sameWorkspacePath(thread.worktreePath, workspace.worktreePath),
     );

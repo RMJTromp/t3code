@@ -826,6 +826,7 @@ describe("WorkspaceService", () => {
         lastTurnAt: null,
         behindBy: null,
         behindRemoteBy: null,
+        mergeAgentThreadId: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -895,6 +896,7 @@ describe("WorkspaceService", () => {
         lastTurnAt: null,
         behindBy: null,
         behindRemoteBy: null,
+        mergeAgentThreadId: null,
       };
       yield* store.save({ workspace: base, archivedThreadIds: [], log: "" });
       yield* store.save({
@@ -988,6 +990,7 @@ describe("WorkspaceService", () => {
           lastTurnAt: null,
           behindBy: null,
           behindRemoteBy: null,
+          mergeAgentThreadId: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1043,6 +1046,7 @@ describe("WorkspaceService", () => {
         lastTurnAt: null,
         behindBy: null,
         behindRemoteBy: null,
+        mergeAgentThreadId: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1166,6 +1170,7 @@ describe("WorkspaceService", () => {
         lastTurnAt: null,
         behindBy: null,
         behindRemoteBy: null,
+        mergeAgentThreadId: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1235,6 +1240,7 @@ describe("WorkspaceService", () => {
         lastTurnAt: null,
         behindBy: null,
         behindRemoteBy: null,
+        mergeAgentThreadId: null,
       },
       archivedThreadIds: [],
       log: "",
@@ -1325,6 +1331,7 @@ describe("WorkspaceService", () => {
           lastTurnAt: null,
           behindBy: 2,
           behindRemoteBy: null,
+          mergeAgentThreadId: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1430,6 +1437,30 @@ describe("WorkspaceService", () => {
           branch: "fork/lima",
         });
         assert.include(launch?.initialMessage?.text ?? "", "push the branch");
+
+        fixture.shells.set("launched-1", {
+          shell: { id: "launched-1", activeRunId: null, archivedAt: "2026-10-19T00:00:00.000Z" },
+          archived: true,
+        });
+        commit(fixture.root, "t3.json", '{ "workspace": { "again": true } }\n');
+        git(fixture.root, "push", "origin", "main");
+        yield* service.autoUpdateFromBase;
+
+        assert.equal(fixture.launches.length, 1);
+        const reopened = fixture.dispatched.filter(
+          (command) =>
+            "threadId" in command &&
+            command.threadId === "launched-1" &&
+            (command.type === "thread.unarchive" || command.type === "message.dispatch"),
+        );
+        assert.deepEqual(
+          reopened.map((command) => command.type),
+          ["thread.unarchive", "message.dispatch"],
+        );
+        assert.include(
+          reopened[1]?.type === "message.dispatch" ? reopened[1].text : "",
+          "git merge --abort",
+        );
       }).pipe(
         // The timing has its own test; here every sweep may merge.
         Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),
@@ -1506,6 +1537,7 @@ describe("WorkspaceService", () => {
               lastTurnAt: null,
               behindBy: null,
               behindRemoteBy: null,
+              mergeAgentThreadId: null,
             },
             archivedThreadIds: [],
             log: "",
@@ -1590,6 +1622,7 @@ describe("WorkspaceService", () => {
           lastTurnAt: null,
           behindBy: 0,
           behindRemoteBy: null,
+          mergeAgentThreadId: null,
         },
         archivedThreadIds: [],
         log: "",
@@ -1615,6 +1648,98 @@ describe("WorkspaceService", () => {
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
     );
   });
+
+  it.effect(
+    "folds repeated target merges into one, but never rewrites a merge it cannot push",
+    () => {
+      const fixture = makeFixture();
+      const commit = (cwd: string, file: string) => {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), `${file}\n`);
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", `add ${file}`);
+      };
+      const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+      git(remote, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "remote", "add", "origin", remote);
+      git(fixture.root, "push", "origin", "main");
+      const rio = NodePath.join(fixture.root, "rio");
+      git(fixture.root, "worktree", "add", "-b", "fork/rio", rio, "main");
+      commit(rio, "feature.md");
+      git(rio, "push", "-u", "origin", "HEAD");
+      const feature = git(rio, "rev-parse", "HEAD");
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        `#!/bin/sh\necho '{"state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"main"}'\n`,
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      const advanceMain = (file: string) => {
+        commit(fixture.root, file);
+        git(fixture.root, "push", "origin", "main");
+      };
+      const mergesOnBranch = () =>
+        git(rio, "rev-list", "--merges", "origin/main..HEAD").split("\n");
+      return Effect.gen(function* () {
+        const store = yield* WorkspaceStore.WorkspaceStore;
+        yield* store.save({
+          workspace: {
+            id: WorkspaceId.make("ws-rio"),
+            projectId: fixture.projectId,
+            name: "rio",
+            worktreePath: rio,
+            branch: "fork/rio",
+            baseRef: "main",
+            status: "ready",
+            pendingOperation: null,
+            error: null,
+            lastScript: null,
+            setupTerminal: null,
+            runningScripts: [],
+            setupPending: false,
+            checkout: { type: "new", startFromOrigin: true },
+            createdAt: "2026-10-19T00:00:00.000Z",
+            archivedAt: null,
+            lastTurnAt: null,
+            behindBy: 0,
+            behindRemoteBy: null,
+            mergeAgentThreadId: null,
+          },
+          archivedThreadIds: [],
+          log: "",
+        });
+        const service = yield* WorkspaceService.make;
+
+        advanceMain("first.md");
+        assert.isTrue((yield* service.updateFromBase(WorkspaceId.make("ws-rio"))).pushed);
+        advanceMain("second.md");
+        assert.isTrue((yield* service.updateFromBase(WorkspaceId.make("ws-rio"))).pushed);
+
+        assert.lengthOf(mergesOnBranch(), 1);
+        assert.equal(git(rio, "rev-parse", "HEAD^1"), feature);
+        assert.equal(git(rio, "rev-parse", "HEAD^2"), git(fixture.root, "rev-parse", "main"));
+        assert.equal(git(remote, "rev-parse", "fork/rio"), git(rio, "rev-parse", "HEAD"));
+        assert.isTrue(NodeFS.existsSync(NodePath.join(rio, "second.md")));
+
+        const published = git(rio, "rev-parse", "HEAD");
+        NodeFS.writeFileSync(NodePath.join(rio, "wip.md"), "wip\n");
+        advanceMain("third.md");
+        assert.isFalse((yield* service.updateFromBase(WorkspaceId.make("ws-rio"))).pushed);
+
+        assert.lengthOf(mergesOnBranch(), 2);
+        assert.equal(git(rio, "rev-parse", "HEAD^1"), published);
+        assert.equal(git(remote, "rev-parse", "fork/rio"), published);
+      }).pipe(
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
 
   it.live("settles its chats and archives itself once its pull request merges", () => {
     const fixture = makeFixture();
@@ -1646,6 +1771,7 @@ describe("WorkspaceService", () => {
         lastTurnAt: null,
         behindBy: 0,
         behindRemoteBy: null,
+        mergeAgentThreadId: null,
       },
       archivedThreadIds: [],
       log: "",

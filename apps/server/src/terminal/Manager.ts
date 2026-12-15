@@ -2275,6 +2275,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             .run({
               command: "stty",
               args: [platform === "linux" ? "-F" : "-f", process.device, "-a"],
+              detached: false, // fork:terminal-probe
               timeout: CLOSE_IDLE_QUERY_TIMEOUT.posix,
               timeoutBehavior: "timedOutResult",
             })

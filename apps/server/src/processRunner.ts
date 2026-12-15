@@ -35,6 +35,7 @@ export interface ProcessRunInput {
   readonly truncatedMarker?: string | undefined;
   /** Timed-out results discard partial stdout/stderr. */
   readonly timeoutBehavior?: "error" | "timedOutResult" | undefined;
+  readonly detached?: boolean | undefined; // fork:terminal-probe
 }
 
 export interface ProcessRunOutput {
@@ -324,6 +325,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           : {}),
         shell: spawnCommand.shell,
         forceKillAfter: FORCE_KILL_AFTER,
+        detached: input.detached, // fork:terminal-probe
       }),
     )
     .pipe(

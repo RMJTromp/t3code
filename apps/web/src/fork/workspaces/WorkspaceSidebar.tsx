@@ -35,7 +35,7 @@ import {
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { cn, isMacPlatform } from "../../lib/utils";
-import { useProjects, useThreadShells } from "../../state/entities";
+import { useProjects } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
@@ -59,6 +59,7 @@ import { useArchiveWorkspace } from "./useArchiveWorkspace";
 import { useCreateWorkspace, useOpenWorkspace } from "./useOpenWorkspace";
 import { UpdateFromBaseButton } from "./UpdateFromBaseButton";
 import { type ThreadAttention, useThreadAttention } from "./useThreadAttention";
+import { useThreadShells } from "./useThreadShells";
 import { BrailleSpinner } from "./BrailleSpinner";
 
 const EXPANDED_STORAGE_KEY = "t3fork:workspace-sidebar:v1";
@@ -197,7 +198,7 @@ export default function WorkspaceSidebar() {
           </div>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarChromeFooter />
+      <SidebarChromeFooter isElectron={isElectron} />
     </>
   );
 }

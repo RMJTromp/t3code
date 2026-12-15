@@ -41,6 +41,7 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
 import WorkspaceSidebar from "../fork/workspaces/WorkspaceSidebar"; // fork:workspaces
 import { ForkWorkspaceDialogHost } from "../fork/workspaces/WorkspaceDialogs"; // fork:workspaces
@@ -519,6 +520,7 @@ export function AppSidebarLayout({
         {/* fork:workspaces */}
         <ForkWorkspaceDialogHost />
         <BackgroundThreadAnnouncer />
+        <RecentThreadSwitcher />
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>

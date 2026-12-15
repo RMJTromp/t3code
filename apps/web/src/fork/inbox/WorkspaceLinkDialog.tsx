@@ -6,7 +6,6 @@ import { Command, CommandInput, CommandItem, CommandList } from "../../component
 import { Dialog, DialogPopup, DialogTitle } from "../../components/ui/dialog";
 import { PickerRowContent } from "../../components/ui/picker-row-content";
 import { toastManager } from "../../components/ui/toast";
-import { useThreadShells } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import {
@@ -20,6 +19,7 @@ import {
   workspaceLastActivity,
 } from "../workspaces/logic";
 import { forkWorkspaceEnvironment, useEnvironmentWorkspaces } from "../workspaces/state";
+import { useThreadShells } from "../workspaces/useThreadShells";
 import { isLinkedByHand, newWorkspaceSeedFor, workspaceForItem, workspaceWorkLabel } from "./logic";
 
 const NEW_WORKSPACE = "new-workspace";

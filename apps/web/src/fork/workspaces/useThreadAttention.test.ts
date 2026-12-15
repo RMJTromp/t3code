@@ -73,6 +73,7 @@ function chat(
     pendingBackgroundTasks,
     source: {
       latestRunBackgroundWake: overrides.latestRunBackgroundWake ?? false,
+      pendingRuntimeRequest: null,
       pendingBackgroundTasks,
     },
   };

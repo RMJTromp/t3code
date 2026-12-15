@@ -43,7 +43,7 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useThreadShell, useThreadShells, waitForThreadShell } from "../../state/entities";
+import { useThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { closeMainFile, type MainFile, setMainFileShown, useMainFile } from "../mainFile/store";
@@ -66,6 +66,7 @@ import { useWorkspaceTabOrder } from "./tabOrder";
 import { useOpenWorkspace } from "./useOpenWorkspace";
 import { UpdateFromBaseButton } from "./UpdateFromBaseButton";
 import { clearSkippedCompletion, useThreadAttention } from "./useThreadAttention";
+import { useThreadShells } from "./useThreadShells";
 
 type TabMenuAction = "mark-unread" | "rename" | "close" | "close-others";
 const DRAFT_TITLE = "Untitled";

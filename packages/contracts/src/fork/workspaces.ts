@@ -384,6 +384,21 @@ export function normalizeWorkspacePath(path: string): string {
   return trimmed.replace(/[\\/]+$/, "");
 }
 
+export function workspaceForPath<
+  T extends Pick<Workspace, "worktreePath" | "status" | "createdAt">,
+>(workspaces: ReadonlyArray<T>, worktreePath: string): T | null {
+  const target = normalizeWorkspacePath(worktreePath);
+  const atPath = workspaces.filter(
+    (workspace) => normalizeWorkspacePath(workspace.worktreePath) === target,
+  );
+  const [liveThenNewest] = [...atPath].sort(
+    (left, right) =>
+      Number(left.status === "archived") - Number(right.status === "archived") ||
+      right.createdAt.localeCompare(left.createdAt),
+  );
+  return liveThenNewest ?? null;
+}
+
 export const WORKSPACE_SETUP_TERMINAL_ID = "workspace-setup";
 export const WORKSPACE_ARCHIVE_TERMINAL_ID = "workspace-archive";
 

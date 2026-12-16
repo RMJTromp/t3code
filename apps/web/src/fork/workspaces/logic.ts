@@ -1,6 +1,7 @@
 import {
   isListedThreadLineage,
   normalizeWorkspacePath,
+  workspaceForPath,
   type EnvironmentId,
   type OrchestrationV2AppThreadLineage,
   type ProjectId,
@@ -22,15 +23,6 @@ export function accumulateWorkspaceLog(log: string, event: WorkspaceLogEvent): s
 export function sameWorkspacePath(left: string | null, right: string | null): boolean {
   if (left === null || right === null) return false;
   return normalizeWorkspacePath(left) === normalizeWorkspacePath(right);
-}
-
-export function workspaceForPath(
-  workspaces: ReadonlyArray<Workspace>,
-  worktreePath: string,
-): Workspace | null {
-  return (
-    workspaces.find((workspace) => sameWorkspacePath(workspace.worktreePath, worktreePath)) ?? null
-  );
 }
 
 interface ThreadLineageCandidate {

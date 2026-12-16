@@ -1,6 +1,4 @@
-import type { EnvironmentId, Workspace } from "@t3tools/contracts";
-
-import { workspaceForPath } from "./logic";
+import { workspaceForPath, type EnvironmentId, type Workspace } from "@t3tools/contracts";
 
 /**
  * Upstream hooks import this file, not `state.ts`, so their tests and module

@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   FORK_WORKSPACE_WS_METHODS,
+  workspaceForPath,
   type EnvironmentId,
   type InboxCounts,
   type ProjectId,
@@ -19,7 +20,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentSummaries } from "../../state/presentation";
-import { accumulateWorkspaceLog, workspaceForPath } from "./logic";
+import { accumulateWorkspaceLog } from "./logic";
 import { registerWorkspaceReader } from "./registry";
 
 const EMPTY_WORKSPACES: ReadonlyArray<Workspace> = [];

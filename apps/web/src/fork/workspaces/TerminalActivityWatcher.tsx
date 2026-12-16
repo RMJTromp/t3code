@@ -1,6 +1,7 @@
 import {
   AuthTerminalReadScope,
   isWorkspaceScriptTerminalId,
+  workspaceForPath,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useRef } from "react";
@@ -10,7 +11,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
 import { hasNotificationSound, playNotificationSound } from "../../threadNotifications";
-import { sameWorkspacePath, workspaceForPath } from "./logic";
+import { sameWorkspacePath } from "./logic";
 import { useEnvironmentWorkspaces } from "./state";
 import {
   advanceTerminalRuns,

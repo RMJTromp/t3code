@@ -1,11 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - the fixture repo is real git on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- the fixture repo is real git on disk
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   GitCommandError,
@@ -17,6 +15,7 @@ import {
   type TerminalSummary,
   type Workspace,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -26,15 +25,11 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
-import * as ServerConfig from "../../config.ts";
+import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import * as Sqlite from "../../persistence/Sqlite.ts";
-import * as ProcessRunner from "../../processRunner.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
-import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
-import * as ServerSettings from "../../serverSettings.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import { pickCityName } from "./cityNames.ts";
@@ -144,6 +139,15 @@ describe("WorkspaceOwnership", () => {
   );
 });
 
+const overriding = <Identifier, Service extends object>(
+  service: Context.Service<Identifier, Service>,
+  overrides: Partial<Service>,
+) =>
+  Layer.effect(
+    service,
+    Effect.map(service, (real) => ({ ...real, ...overrides })),
+  );
+
 /**
  * Runs what the runner types into the terminal with /bin/sh, so the test
  * exercises the real wrapper and exit-code sentinel.
@@ -153,7 +157,7 @@ function fakeTerminals(fixture: Fixture) {
     Parameters<TerminalManager.TerminalManager["Service"]["subscribe"]>[0]
   >();
   const cwdByTerminal = new Map<string, { cwd: string; env: Record<string, string> }>();
-  return Layer.mock(TerminalManager.TerminalManager)({
+  return overriding(TerminalManager.TerminalManager, {
     open: (input) =>
       Effect.sync(() => {
         fixture.terminals.push(`${input.threadId}/${input.terminalId}`);
@@ -284,10 +288,10 @@ function servicesLayer(fixture: Fixture) {
     deletedAt: null,
   };
   return Layer.mergeAll(
-    Layer.mock(ProjectService.ProjectService)({
+    overriding(ProjectService.ProjectService, {
       getById: () => Effect.succeedSome(project),
     }),
-    Layer.mock(GitWorkflowService.GitWorkflowService)({
+    overriding(GitWorkflowService.GitWorkflowService, {
       remoteExists: () => Effect.succeed(false),
       fetchRemote: (input) =>
         Effect.sync(() => {
@@ -352,7 +356,7 @@ function servicesLayer(fixture: Fixture) {
           ),
         ),
     }),
-    Layer.mock(ThreadManagementService.ThreadManagementService)({
+    overriding(ThreadManagementService.ThreadManagementService, {
       getShellSnapshot: (options) =>
         Effect.sync(
           () =>
@@ -388,27 +392,31 @@ function servicesLayer(fixture: Fixture) {
           ),
         ),
     }),
-    Layer.mock(TextGeneration.TextGeneration)({
+    overriding(TextGeneration.TextGeneration, {
       generateBranchName: (input) =>
         Effect.sync(() => {
           fixture.namedConversations.push({ cwd: input.cwd, message: input.message });
           return fixture.branchNameReplies.shift() ?? { branch: "", inconclusive: true };
         }),
     }),
-    Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+    overriding(ThreadLaunchService.ThreadLaunchService, {
       launch: (input) =>
         Effect.sync(() => {
           fixture.launches.push(input);
           return { threadId: ThreadId.make(`launched-${fixture.launches.length}`) } as never;
         }),
     }),
-    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
     fakeTerminals(fixture),
-    ServerSettings.layerTest({ branchNamePrefix: "fork" }),
-    ServerConfig.layerTest(fixture.root, { prefix: "fork-ws-home-" }),
-    ProcessRunner.layer,
-    NodeCrypto.layer,
-  ).pipe(Layer.provideMerge(Sqlite.layerMemory), Layer.provideMerge(NodeServices.layer));
+  ).pipe(
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({
+        prefix: "fork-ws-home-",
+        name: "fork-workspaces",
+        baseDir: fixture.root,
+        settings: { branchNamePrefix: "fork" },
+      }),
+    ),
+  );
 }
 
 const awaitWorkspace = (
@@ -869,6 +877,60 @@ describe("WorkspaceService", () => {
       assert.include(failed.error ?? "", "is not a working tree");
       assert.isTrue(NodeFS.existsSync(NodePath.join(lima, ".git")));
     }).pipe(
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.effect("keeps a reused folder guarded after a restart", () => {
+    const fixture = makeFixture();
+    const oslo = NodePath.join(fixture.root, "oslo");
+    const registry = makeWorkspaceOwnershipRegistry();
+    const current: Workspace = {
+      id: WorkspaceId.make("ws-1-current"),
+      projectId: fixture.projectId,
+      name: "oslo",
+      worktreePath: oslo,
+      branch: "fork/oslo",
+      baseRef: "main",
+      status: "ready",
+      pendingOperation: null,
+      error: null,
+      lastScript: null,
+      setupTerminal: null,
+      runningScripts: [],
+      setupPending: false,
+      checkout: { type: "new", startFromOrigin: true },
+      createdAt: "2026-12-16T00:00:00.000Z",
+      archivedAt: null,
+      lastTurnAt: null,
+      behindBy: null,
+      behindRemoteBy: null,
+      mergeAgentThreadId: null,
+      linkedIssueNumber: null,
+      linkedPullRequestNumber: null,
+    };
+    const leftover: Workspace = {
+      ...current,
+      id: WorkspaceId.make("ws-2-leftover"),
+      projectId: ProjectId.make("project-removed"),
+      status: "archived",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      archivedAt: "2026-10-27T00:00:00.000Z",
+    };
+    git(fixture.root, "worktree", "add", "-b", "fork/oslo", oslo, "main");
+
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save({ workspace: current, archivedThreadIds: [], log: "" });
+      yield* store.save({ workspace: leftover, archivedThreadIds: [], log: "" });
+      yield* WorkspaceService.make;
+
+      for (const path of [oslo, NodeFS.realpathSync(oslo)]) {
+        assert.equal(registry.ownerOf(path)?.workspaceId, current.id);
+      }
+    }).pipe(
+      Effect.provideService(WorkspaceOwnership, registry),
       Effect.scoped,
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
     );

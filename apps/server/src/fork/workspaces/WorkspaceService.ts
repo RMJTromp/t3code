@@ -27,6 +27,7 @@ import {
   type TerminalSummary,
   WORKSPACE_ARCHIVE_TERMINAL_ID,
   WORKSPACE_SETUP_TERMINAL_ID,
+  workspaceForPath,
   workspaceMergePrompt,
   type WorkspaceMergeSource,
   workspaceScriptTerminalId,
@@ -297,7 +298,8 @@ export const make = Effect.gen(function* () {
   const locked = <A, E>(workspaceId: WorkspaceId, effect: Effect.Effect<A, E>) =>
     lockFor(workspaceId).withPermits(1)(effect);
 
-  const syncOwnership = (workspace: Workspace) =>
+  const syncOwnership = (workspace: Workspace) => {
+    if (workspaceForPath(snapshot(), workspace.worktreePath)?.id !== workspace.id) return;
     ownership.set(
       workspace.id,
       [
@@ -306,6 +308,7 @@ export const make = Effect.gen(function* () {
       ],
       { workspaceId: workspace.id, status: workspace.status, setupPending: workspace.setupPending },
     );
+  };
 
   const recordRealPath = (workspace: Workspace) =>
     fileSystem.realPath(workspace.worktreePath).pipe(
@@ -698,10 +701,11 @@ export const make = Effect.gen(function* () {
     ) {
       return;
     }
-    yield* update(workspaceId, (current) => ({
-      ...current,
-      workspace: { ...current.workspace, ...counts },
-    }));
+    yield* update(workspaceId, (current) =>
+      current.workspace.baseRef === record.workspace.baseRef
+        ? { ...current, workspace: { ...current.workspace, ...counts } }
+        : current,
+    );
   });
 
   const fetchOwnRemote = Effect.fn("WorkspaceService.fetchOwnRemote")(function* (
@@ -1530,7 +1534,11 @@ export const make = Effect.gen(function* () {
         );
         const usedNames = new Set(
           snapshot()
-            .filter((workspace) => workspace.projectId === projectId)
+            .filter(
+              (workspace) =>
+                workspace.projectId === projectId ||
+                samePath(path.dirname(workspace.worktreePath), parent),
+            )
             .map((workspace) => workspace.name),
         );
         const name = pickCityName(

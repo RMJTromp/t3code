@@ -1,4 +1,10 @@
-import { ProjectId, ThreadId, WorkspaceId, type Workspace } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  WorkspaceId,
+  workspaceForPath,
+  type Workspace,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -68,6 +74,21 @@ const thread = (
     parentThreadId: overrides.subagentOf ?? null,
     relationshipToParent: overrides.subagentOf === undefined ? null : ("subagent" as const),
   },
+});
+
+describe("workspaceForPath", () => {
+  it("finds the workspace in use when a removed project's workspace had the same folder", () => {
+    const current = workspace({ createdAt: "2026-12-16T00:00:00.000Z" });
+    for (const status of ["archived", "failed"] as const) {
+      const leftover = workspace({
+        id: WorkspaceId.make("ws-leftover"),
+        projectId: ProjectId.make("project-removed"),
+        status,
+      });
+      expect(workspaceForPath([leftover, current], "/worktrees/repo/oslo/")).toBe(current);
+      expect(workspaceForPath([current, leftover], "/worktrees/repo/oslo/")).toBe(current);
+    }
+  });
 });
 
 describe("threadsForWorkspace", () => {

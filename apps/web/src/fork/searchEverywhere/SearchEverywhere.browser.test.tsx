@@ -6,8 +6,6 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
-import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
 import {
   AuthStandardClientScopes,
   EnvironmentId,
@@ -16,7 +14,6 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
-import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
@@ -28,13 +25,12 @@ import { dispatchCommandPalette, useCommandPaletteStore } from "../../commandPal
 import { CommandPalette } from "../../components/CommandPalette";
 import { PROJECT_FILE_PICKER_RESULT_LIMIT } from "../../components/files/ProjectFilePicker.logic";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { environmentCatalog } from "../../connection/catalog";
-import { connectionAtomRuntime } from "../../connection/runtime";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { projectContentSearch, projectEnvironment } from "../../state/projects";
 import { environmentSession } from "../../state/session";
 import { environmentShell } from "../../state/shell";
+import { connectedEnvironmentSeeds } from "../testkit/connectedEnvironment";
 import { installSearchEverywhere } from "./install";
 import { useSearchEverywhereStore } from "./state";
 
@@ -75,24 +71,6 @@ const session = AsyncResult.success({
   scopes: AuthStandardClientScopes,
 } as never);
 
-const catalog: EnvironmentCatalogState = {
-  isReady: true,
-  entries: new Map([
-    [
-      environmentId,
-      {
-        target: new BearerConnectionTarget({
-          environmentId,
-          connectionId: environmentId,
-          label: environmentId,
-        }),
-        profile: Option.none(),
-        enabled: true,
-      },
-    ],
-  ]),
-};
-
 const shell = {
   status: "live",
   snapshot: Option.some({
@@ -125,8 +103,7 @@ const searches = ["", "WorkspaceService", "part", "needle"].flatMap((query) => [
 
 function makeWorkspaceRegistry() {
   const seeds = [
-    [connectionAtomRuntime, AsyncResult.success(Context.empty())],
-    [environmentCatalog.catalogAtom, AsyncResult.success(catalog)],
+    ...connectedEnvironmentSeeds(environmentId),
     [environmentShell.stateAtom(environmentId), AsyncResult.success(shell)],
     [environmentSession.sessionStateAtom(environmentId), session],
     ...searches,
@@ -177,6 +154,7 @@ function setup() {
   const sessionAtom = environmentSession.sessionStateAtom(environmentId);
   appAtomRegistry.ensureNode(sessionAtom).setInitialValue(session);
   stack.defer(appAtomRegistry.mount(sessionAtom));
+  stack.defer(() => useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true));
   useComposerDraftStore.getState().setProjectDraftThreadId({ environmentId, projectId }, draftId, {
     threadId: threadRef.threadId,
   });

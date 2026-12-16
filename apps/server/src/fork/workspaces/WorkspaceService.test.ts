@@ -419,6 +419,40 @@ function servicesLayer(fixture: Fixture) {
   );
 }
 
+const storedWorkspace = (
+  fixture: Fixture,
+  name: string,
+  overrides: Partial<Workspace> = {},
+): WorkspaceStore.StoredWorkspace => ({
+  workspace: {
+    id: WorkspaceId.make(`ws-${name}`),
+    projectId: fixture.projectId,
+    name,
+    worktreePath: NodePath.join(fixture.root, name),
+    branch: `fork/${name}`,
+    baseRef: "main",
+    status: "ready",
+    pendingOperation: null,
+    error: null,
+    lastScript: null,
+    setupTerminal: null,
+    runningScripts: [],
+    setupPending: false,
+    checkout: { type: "new", startFromOrigin: true },
+    createdAt: "2026-10-19T00:00:00.000Z",
+    archivedAt: null,
+    lastTurnAt: null,
+    behindBy: null,
+    behindRemoteBy: null,
+    mergeAgentThreadId: null,
+    linkedIssueNumber: null,
+    linkedPullRequestNumber: null,
+    ...overrides,
+  },
+  archivedThreadIds: [],
+  log: "",
+});
+
 const awaitWorkspace = (
   service: WorkspaceService.WorkspaceService["Service"],
   predicate: (workspace: Workspace) => boolean,
@@ -813,34 +847,7 @@ describe("WorkspaceService", () => {
 
   it.live("archives a worktree git forgot after a removal that left files behind", () => {
     const fixture = makeFixture();
-    const record = (name: string) => ({
-      workspace: {
-        id: WorkspaceId.make(`ws-${name}`),
-        projectId: fixture.projectId,
-        name,
-        worktreePath: NodePath.join(fixture.root, name),
-        branch: `fork/${name}`,
-        baseRef: "main",
-        status: "ready" as const,
-        pendingOperation: null,
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
-        setupPending: false,
-        checkout: { type: "new" as const, startFromOrigin: true },
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: null,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
-        linkedIssueNumber: null,
-        linkedPullRequestNumber: null,
-      },
-      archivedThreadIds: [],
-      log: "",
-    });
+    const record = (name: string) => storedWorkspace(fixture, name);
     const oslo = NodePath.join(fixture.root, "oslo");
     git(fixture.root, "worktree", "add", "-b", "fork/oslo", oslo, "main");
     // Git unregisters the worktree even when a watcher keeps it from deleting every file.
@@ -886,30 +893,11 @@ describe("WorkspaceService", () => {
     const fixture = makeFixture();
     const oslo = NodePath.join(fixture.root, "oslo");
     const registry = makeWorkspaceOwnershipRegistry();
-    const current: Workspace = {
+    const { workspace: current } = storedWorkspace(fixture, "oslo", {
       id: WorkspaceId.make("ws-1-current"),
-      projectId: fixture.projectId,
-      name: "oslo",
       worktreePath: oslo,
-      branch: "fork/oslo",
-      baseRef: "main",
-      status: "ready",
-      pendingOperation: null,
-      error: null,
-      lastScript: null,
-      setupTerminal: null,
-      runningScripts: [],
-      setupPending: false,
-      checkout: { type: "new", startFromOrigin: true },
       createdAt: "2026-12-16T00:00:00.000Z",
-      archivedAt: null,
-      lastTurnAt: null,
-      behindBy: null,
-      behindRemoteBy: null,
-      mergeAgentThreadId: null,
-      linkedIssueNumber: null,
-      linkedPullRequestNumber: null,
-    };
+    });
     const leftover: Workspace = {
       ...current,
       id: WorkspaceId.make("ws-2-leftover"),
@@ -940,30 +928,14 @@ describe("WorkspaceService", () => {
     const fixture = makeFixture();
     return Effect.gen(function* () {
       const store = yield* WorkspaceStore.WorkspaceStore;
-      const base: Workspace = {
+      const { workspace: base } = storedWorkspace(fixture, "oslo", {
         id: WorkspaceId.make("ws-creating"),
-        projectId: fixture.projectId,
-        name: "oslo",
         worktreePath: NodePath.join(fixture.root, "missing-oslo"),
         branch: "oslo",
-        baseRef: "main",
         status: "creating",
         pendingOperation: "create",
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
         setupPending: true,
-        checkout: { type: "new", startFromOrigin: true },
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: null,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
-        linkedIssueNumber: null,
-        linkedPullRequestNumber: null,
-      };
+      });
       yield* store.save({ workspace: base, archivedThreadIds: [], log: "" });
       yield* store.save({
         workspace: {
@@ -991,34 +963,14 @@ describe("WorkspaceService", () => {
 
   it.effect("moves an item to the workspace it is linked to, and unlinks it everywhere", () => {
     const fixture = makeFixture();
-    const record = (name: string, projectId = fixture.projectId) => ({
-      workspace: {
-        id: WorkspaceId.make(`ws-${name}`),
+    const record = (name: string, projectId = fixture.projectId) =>
+      storedWorkspace(fixture, name, {
         projectId,
-        name,
-        worktreePath: NodePath.join(fixture.root, name),
         branch: name,
-        baseRef: "main",
-        status: "failed" as const,
-        pendingOperation: null,
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
-        setupPending: false,
-        checkout: { type: "new" as const, startFromOrigin: true },
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: null,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
+        status: "failed",
         linkedIssueNumber: 7,
         linkedPullRequestNumber: 7,
-      },
-      archivedThreadIds: [],
-      log: "",
-    });
+      });
     return Effect.gen(function* () {
       const store = yield* WorkspaceStore.WorkspaceStore;
       yield* store.save(record("oslo"));
@@ -1096,34 +1048,9 @@ describe("WorkspaceService", () => {
 
     return Effect.gen(function* () {
       const store = yield* WorkspaceStore.WorkspaceStore;
-      yield* store.save({
-        workspace: {
-          id: WorkspaceId.make("ws-oslo"),
-          projectId: fixture.projectId,
-          name: "oslo",
-          worktreePath,
-          branch: "oslo",
-          baseRef: "main",
-          status: "ready",
-          pendingOperation: null,
-          error: null,
-          lastScript: null,
-          setupTerminal: null,
-          runningScripts: [],
-          setupPending: false,
-          checkout: { type: "new", startFromOrigin: true },
-          createdAt: at(0),
-          archivedAt: null,
-          lastTurnAt: null,
-          behindBy: null,
-          behindRemoteBy: null,
-          mergeAgentThreadId: null,
-          linkedIssueNumber: null,
-          linkedPullRequestNumber: null,
-        },
-        archivedThreadIds: [],
-        log: "",
-      });
+      yield* store.save(
+        storedWorkspace(fixture, "oslo", { worktreePath, branch: "oslo", createdAt: at(0) }),
+      );
       shell("chat-live", 1);
       shell("chat-archived", 3, { archived: true });
       shell("chat-subagent", 9, { subagent: true });
@@ -1154,34 +1081,8 @@ describe("WorkspaceService", () => {
 
   it.effect("names the city branch once a finished turn shows the task", () => {
     const fixture = makeFixture();
-    const record = (name: string, branch: string, checkout: Workspace["checkout"]) => ({
-      workspace: {
-        id: WorkspaceId.make(`ws-${name}`),
-        projectId: fixture.projectId,
-        name,
-        worktreePath: NodePath.join(fixture.root, name),
-        branch,
-        baseRef: "main",
-        status: "ready" as const,
-        pendingOperation: null,
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
-        setupPending: false,
-        checkout,
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: null,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
-        linkedIssueNumber: null,
-        linkedPullRequestNumber: null,
-      },
-      archivedThreadIds: [],
-      log: "",
-    });
+    const record = (name: string, branch: string, checkout: Workspace["checkout"]) =>
+      storedWorkspace(fixture, name, { branch, checkout });
     const chat = (name: string, branch: string, pullRequests: ReadonlyArray<unknown> = []) =>
       fixture.shells.set(`chat-${name}`, {
         archived: false,
@@ -1280,34 +1181,7 @@ describe("WorkspaceService", () => {
       git(cwd, "add", file);
       git(cwd, "commit", "-m", `edit ${file}`);
     };
-    const record = (name: string) => ({
-      workspace: {
-        id: WorkspaceId.make(`ws-${name}`),
-        projectId: fixture.projectId,
-        name,
-        worktreePath: NodePath.join(fixture.root, name),
-        branch: `fork/${name}`,
-        baseRef: "main",
-        status: "ready" as const,
-        pendingOperation: null,
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
-        setupPending: false,
-        checkout: { type: "new" as const, startFromOrigin: true },
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: null,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
-        linkedIssueNumber: null,
-        linkedPullRequestNumber: null,
-      },
-      archivedThreadIds: [],
-      log: "",
-    });
+    const record = (name: string) => storedWorkspace(fixture, name);
     const oslo = NodePath.join(fixture.root, "oslo");
     const lima = NodePath.join(fixture.root, "lima");
     git(fixture.root, "worktree", "add", "-b", "fork/oslo", oslo, "main");
@@ -1352,34 +1226,7 @@ describe("WorkspaceService", () => {
       git(cwd, "add", file);
       git(cwd, "commit", "-m", `edit ${file}`);
     };
-    const record = (name: string) => ({
-      workspace: {
-        id: WorkspaceId.make(`ws-${name}`),
-        projectId: fixture.projectId,
-        name,
-        worktreePath: NodePath.join(fixture.root, name),
-        branch: `fork/${name}`,
-        baseRef: "main",
-        status: "ready" as const,
-        pendingOperation: null,
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
-        setupPending: false,
-        checkout: { type: "new" as const, startFromOrigin: true },
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: null,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
-        linkedIssueNumber: null,
-        linkedPullRequestNumber: null,
-      },
-      archivedThreadIds: [],
-      log: "",
-    });
+    const record = (name: string) => storedWorkspace(fixture, name);
     const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
     git(remote, "init", "--bare", "--initial-branch=main");
     git(fixture.root, "remote", "add", "origin", remote);
@@ -1445,34 +1292,7 @@ describe("WorkspaceService", () => {
         git(cwd, "add", file);
         git(cwd, "commit", "-m", `edit ${file}`);
       };
-      const record = (name: string) => ({
-        workspace: {
-          id: WorkspaceId.make(`ws-${name}`),
-          projectId: fixture.projectId,
-          name,
-          worktreePath: NodePath.join(fixture.root, name),
-          branch: `fork/${name}`,
-          baseRef: "main",
-          status: "ready" as const,
-          pendingOperation: null,
-          error: null,
-          lastScript: null,
-          setupTerminal: null,
-          runningScripts: [],
-          setupPending: false,
-          checkout: { type: "new" as const, startFromOrigin: true },
-          createdAt: "2026-10-19T00:00:00.000Z",
-          archivedAt: null,
-          lastTurnAt: null,
-          behindBy: 2,
-          behindRemoteBy: null,
-          mergeAgentThreadId: null,
-          linkedIssueNumber: null,
-          linkedPullRequestNumber: null,
-        },
-        archivedThreadIds: [],
-        log: "",
-      });
+      const record = (name: string) => storedWorkspace(fixture, name, { behindBy: 2 });
       const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
       git(remote, "init", "--bare", "--initial-branch=main");
       git(fixture.root, "remote", "add", "origin", remote);
@@ -1653,34 +1473,7 @@ describe("WorkspaceService", () => {
       return Effect.gen(function* () {
         const store = yield* WorkspaceStore.WorkspaceStore;
         for (const name of ["oslo", "lima"]) {
-          yield* store.save({
-            workspace: {
-              id: WorkspaceId.make(`ws-${name}`),
-              projectId: fixture.projectId,
-              name,
-              worktreePath: paths[name]!,
-              branch: `fork/${name}`,
-              baseRef: "main",
-              status: "ready",
-              pendingOperation: null,
-              error: null,
-              lastScript: null,
-              setupTerminal: null,
-              runningScripts: [],
-              setupPending: false,
-              checkout: { type: "new", startFromOrigin: true },
-              createdAt: "2026-10-19T00:00:00.000Z",
-              archivedAt: null,
-              lastTurnAt: null,
-              behindBy: null,
-              behindRemoteBy: null,
-              mergeAgentThreadId: null,
-              linkedIssueNumber: null,
-              linkedPullRequestNumber: null,
-            },
-            archivedThreadIds: [],
-            log: "",
-          });
+          yield* store.save(storedWorkspace(fixture, name, { worktreePath: paths[name]! }));
         }
         const service = yield* WorkspaceService.make;
 
@@ -1740,34 +1533,7 @@ describe("WorkspaceService", () => {
     };
     return Effect.gen(function* () {
       const store = yield* WorkspaceStore.WorkspaceStore;
-      yield* store.save({
-        workspace: {
-          id: WorkspaceId.make("ws-rio"),
-          projectId: fixture.projectId,
-          name: "rio",
-          worktreePath: rio,
-          branch: "fork/rio",
-          baseRef: "main",
-          status: "ready",
-          pendingOperation: null,
-          error: null,
-          lastScript: null,
-          setupTerminal: null,
-          runningScripts: [],
-          setupPending: false,
-          checkout: { type: "new", startFromOrigin: true },
-          createdAt: "2026-10-19T00:00:00.000Z",
-          archivedAt: null,
-          lastTurnAt: null,
-          behindBy: 0,
-          behindRemoteBy: null,
-          mergeAgentThreadId: null,
-          linkedIssueNumber: null,
-          linkedPullRequestNumber: null,
-        },
-        archivedThreadIds: [],
-        log: "",
-      });
+      yield* store.save(storedWorkspace(fixture, "rio", { worktreePath: rio, behindBy: 0 }));
       const service = yield* WorkspaceService.make;
       // Seen open while up to date.
       yield* service.autoUpdateFromBase;
@@ -1827,34 +1593,7 @@ describe("WorkspaceService", () => {
         git(rio, "rev-list", "--merges", "origin/main..HEAD").split("\n");
       return Effect.gen(function* () {
         const store = yield* WorkspaceStore.WorkspaceStore;
-        yield* store.save({
-          workspace: {
-            id: WorkspaceId.make("ws-rio"),
-            projectId: fixture.projectId,
-            name: "rio",
-            worktreePath: rio,
-            branch: "fork/rio",
-            baseRef: "main",
-            status: "ready",
-            pendingOperation: null,
-            error: null,
-            lastScript: null,
-            setupTerminal: null,
-            runningScripts: [],
-            setupPending: false,
-            checkout: { type: "new", startFromOrigin: true },
-            createdAt: "2026-10-19T00:00:00.000Z",
-            archivedAt: null,
-            lastTurnAt: null,
-            behindBy: 0,
-            behindRemoteBy: null,
-            mergeAgentThreadId: null,
-            linkedIssueNumber: null,
-            linkedPullRequestNumber: null,
-          },
-          archivedThreadIds: [],
-          log: "",
-        });
+        yield* store.save(storedWorkspace(fixture, "rio", { worktreePath: rio, behindBy: 0 }));
         const service = yield* WorkspaceService.make;
 
         advanceMain("first.md");
@@ -1893,34 +1632,8 @@ describe("WorkspaceService", () => {
         return [name, worktree];
       }),
     );
-    const record = (name: string) => ({
-      workspace: {
-        id: WorkspaceId.make(`ws-${name}`),
-        projectId: fixture.projectId,
-        name,
-        worktreePath: paths[name]!,
-        branch: `fork/${name}`,
-        baseRef: "main",
-        status: "ready" as const,
-        pendingOperation: null,
-        error: null,
-        lastScript: null,
-        setupTerminal: null,
-        runningScripts: [],
-        setupPending: false,
-        checkout: { type: "new" as const, startFromOrigin: true },
-        createdAt: "2026-10-19T00:00:00.000Z",
-        archivedAt: null,
-        lastTurnAt: null,
-        behindBy: 0,
-        behindRemoteBy: null,
-        mergeAgentThreadId: null,
-        linkedIssueNumber: null,
-        linkedPullRequestNumber: null,
-      },
-      archivedThreadIds: [],
-      log: "",
-    });
+    const record = (name: string) =>
+      storedWorkspace(fixture, name, { worktreePath: paths[name]!, behindBy: 0 });
     fixture.threads = (["oslo", "lima"] as const).map(
       (name) =>
         ({

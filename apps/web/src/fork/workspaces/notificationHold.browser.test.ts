@@ -1,12 +1,9 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
-import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
 import { EnvironmentId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../../test/render";
@@ -16,9 +13,8 @@ import {
   __resetClientSettingsPersistenceForTests,
   __setClientSettingsForTests,
 } from "../../hooks/useSettings";
-import { environmentCatalog } from "../../connection/catalog";
-import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentShell } from "../../state/shell";
+import { connectedEnvironmentSeeds } from "../testkit/connectedEnvironment";
 
 const ENVIRONMENT_ID = EnvironmentId.make("one");
 
@@ -129,34 +125,9 @@ function setup(...initialThreads: ReturnType<typeof makeShell>[]) {
   });
   stack.defer(__resetClientSettingsPersistenceForTests);
   const registry = AtomRegistry.make({
-    initialValues: [
-      [
-        connectionAtomRuntime,
-        AsyncResult.success(Context.empty() as never),
-        { skipInitialRun: true },
-      ],
-      [
-        environmentCatalog.catalogAtom,
-        AsyncResult.success({
-          isReady: true,
-          entries: new Map([
-            [
-              ENVIRONMENT_ID,
-              {
-                target: new BearerConnectionTarget({
-                  environmentId: ENVIRONMENT_ID,
-                  connectionId: ENVIRONMENT_ID,
-                  label: ENVIRONMENT_ID,
-                }),
-                profile: Option.none(),
-                enabled: true,
-              },
-            ],
-          ]),
-        } satisfies EnvironmentCatalogState),
-        { skipInitialRun: true },
-      ],
-    ],
+    initialValues: connectedEnvironmentSeeds(ENVIRONMENT_ID).map(
+      ([atom, value]) => [atom, value, { skipInitialRun: true }] as const,
+    ),
   });
   stack.defer(() => registry.dispose());
   const showThreads = (...threads: ReturnType<typeof makeShell>[]) =>

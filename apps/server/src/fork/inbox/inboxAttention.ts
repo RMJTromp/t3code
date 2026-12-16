@@ -1,4 +1,10 @@
-import type { InboxAttentionReason, InboxCounts, InboxItem, ProjectId } from "@t3tools/contracts";
+import {
+  issueBucket,
+  type InboxAttentionReason,
+  type InboxCounts,
+  type InboxItem,
+  type ProjectId,
+} from "@t3tools/contracts";
 
 /**
  * Why an open item wants the viewer. Review state counts until it changes; new activity counts
@@ -36,6 +42,7 @@ export function inboxCounts(projectId: ProjectId, items: ReadonlyArray<InboxItem
   let issues = 0;
   for (const item of items) {
     if (item.attention.length === 0) continue;
+    if (item.kind === "issue" && issueBucket(item, false) === "done") continue;
     if (item.kind === "pullRequest") pullRequests += 1;
     else issues += 1;
     for (const reason of item.attention) tally.set(reason, (tally.get(reason) ?? 0) + 1);

@@ -15,7 +15,7 @@ import { WorkspaceLinkDialog } from "../inbox/WorkspaceLinkDialog";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { closeWorkspaceDialog, useForkWorkspaceDialogs } from "./dialogStore";
 import { forkWorkspaceEnvironment, useEnvironmentWorkspaces, useWorkspaceLog } from "./state";
-import { useArchiveWorkspace, ArchiveFailureNotifier } from "./useArchiveWorkspace";
+import { useArchiveWorkspace, ArchiveNotifier } from "./useArchiveWorkspace";
 import { NewWorkspaceComposer } from "./NewWorkspaceComposer";
 import { useConnectedEnvironmentIds } from "../../state/environments";
 import { forkWorkspaceSidebarEnabled } from "./registry";
@@ -28,7 +28,7 @@ export function ForkWorkspaceDialogHost() {
   return (
     <>
       {environmentIds.map((environmentId) => (
-        <ArchiveFailureNotifier key={environmentId} environmentId={environmentId} />
+        <ArchiveNotifier key={environmentId} environmentId={environmentId} />
       ))}
       {forkWorkspaceSidebarEnabled() ? (
         <>

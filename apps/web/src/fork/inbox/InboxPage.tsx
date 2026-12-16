@@ -2,9 +2,11 @@ import {
   IssueTrackerKind,
   type InboxItem,
   type InboxItemKind,
+  type IssueBucket,
   type ProjectId,
 } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
 import {
   CircleDotIcon,
   ExternalLinkIcon,
@@ -41,11 +43,19 @@ import { cn } from "../../lib/utils";
 import { isTerminalFocused } from "../../lib/terminalFocus";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentWorkspaces } from "../workspaces/state";
+import { useOpenWorkspace } from "../workspaces/useOpenWorkspace";
 import { InboxRow } from "./InboxRow";
 import { InboxWorkspaceBar } from "./InboxWorkspaceBar";
-import { attentionCount, filterInboxItems, workspaceForItem } from "./logic";
+import {
+  attentionCount,
+  filterInboxItems,
+  inboxBucket,
+  pickUpRank,
+  workspaceForItem,
+} from "./logic";
 import type { InboxSearch } from "./search";
 import { useInbox } from "./useInbox";
+import { useMoveIssue } from "./useMoveIssue";
 import { InboxRepositoryContext } from "./WorkspaceLinks";
 
 function getShortcutContext() {
@@ -59,6 +69,21 @@ function getShortcutContext() {
     isDesktop: isElectron,
   };
 }
+
+const VIEWS: Record<
+  InboxItemKind,
+  ReadonlyArray<{ readonly value: IssueBucket; readonly label: string }>
+> = {
+  pullRequest: [
+    { value: "open", label: "Open" },
+    { value: "done", label: "Closed" },
+  ],
+  issue: [
+    { value: "open", label: "Open" },
+    { value: "inProgress", label: "In progress" },
+    { value: "done", label: "Done" },
+  ],
+};
 
 const GITHUB_TRACKER = IssueTrackerKind.make("github");
 
@@ -99,25 +124,45 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
   const navigate = useNavigate({ from: "/inbox" });
   const { environmentId } = project;
   const projectId: ProjectId = project.id;
-  const inbox = useInbox({ environmentId, projectId, scope: search.scope, state: search.state });
+  const reading = { environmentId, projectId, scope: search.scope };
+  const inbox = useInbox({ ...reading, state: "open" });
+  const closed = useInbox({ ...reading, state: "closed" }, search.view === "done");
+  const shown = search.view === "done" ? closed : inbox;
+  const { open: openWorkspace } = useOpenWorkspace();
+  const meta = inbox.result ?? closed.result;
+  const moveIssue = useMoveIssue(environmentId, meta);
+  const [picked, setPicked] = useState<InboxItem | null>(null);
   const workspaces = useEnvironmentWorkspaces(environmentId).filter(
     (workspace) => workspace.projectId === projectId,
   );
   const identity = project.repositoryIdentity;
   const repository =
-    inbox.result?.repository ??
+    meta?.repository ??
     (identity?.owner && identity.name ? `${identity.owner}/${identity.name}` : "");
   const repositoryUrl = identity?.webUrl ?? `https://github.com/${repository}`;
-  const items = inbox.result?.items ?? [];
+  const openItems = inbox.result?.items ?? [];
+  const openKeys = new Set(openItems.map((item) => `${item.kind}:${item.number}`));
+  const items = [
+    ...openItems,
+    ...(closed.result?.items ?? []).filter((item) => !openKeys.has(`${item.kind}:${item.number}`)),
+  ];
+  const bucketOf = (item: InboxItem) => inboxBucket(item, workspaceForItem(item, workspaces));
   const visible = filterInboxItems(items, {
     kind: search.tab,
     attentionOnly: search.attention === true,
     query: search.q ?? "",
-  });
+  })
+    .filter((item) => bucketOf(item) === search.view)
+    .toSorted(
+      (left, right) =>
+        (search.tab === "issue" && search.view === "open"
+          ? pickUpRank(left) - pickUpRank(right)
+          : 0) || right.updatedAt.localeCompare(left.updatedAt),
+    );
+  const isSelected = (item: InboxItem) => item.kind === search.tab && item.number === search.item;
+  // An issue that was just moved to another tab stays open for reading.
   const selected =
-    search.item === undefined
-      ? null
-      : (items.find((item) => item.kind === search.tab && item.number === search.item) ?? null);
+    items.find(isSelected) ?? (picked !== null && isSelected(picked) ? picked : null);
 
   const update = (patch: Partial<InboxSearch>) =>
     void navigate({
@@ -132,19 +177,19 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
 
   const select = (item: InboxItem) => {
     update({ item: item.number });
+    setPicked(item);
     if (item.attention.includes("new-activity")) inbox.markSeen(item.kind, item.number);
   };
 
   const tabCount = (kind: InboxItemKind) => {
-    const needing = attentionCount(items, kind);
+    const pending = openItems.filter((item) => item.kind === kind && bucketOf(item) !== "done");
+    const needing = attentionCount(pending, kind);
     return needing > 0 ? (
       <span className="rounded-full bg-info/16 px-1.5 text-3xs font-semibold text-info-foreground tabular-nums">
         {needing}
       </span>
     ) : (
-      <span className="text-3xs text-muted-foreground tabular-nums">
-        {items.filter((item) => item.kind === kind).length || ""}
-      </span>
+      <span className="text-3xs text-muted-foreground tabular-nums">{pending.length || ""}</span>
     );
   };
 
@@ -167,9 +212,9 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
           className="flex items-center gap-1 [-webkit-app-region:no-drag]"
           data-workspace-titlebar-controls
         >
-          {inbox.result ? (
+          {meta ? (
             <span className="mr-1 hidden truncate text-xs text-muted-foreground sm:inline">
-              {inbox.result.repository} · @{inbox.result.viewer}
+              {meta.repository} · @{meta.viewer}
             </span>
           ) : null}
           <Button
@@ -190,10 +235,13 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
             size="icon-xs"
             variant="outline"
             aria-label="Refresh inbox"
-            disabled={inbox.isPending}
-            onClick={inbox.refresh}
+            disabled={inbox.isPending || closed.isPending}
+            onClick={() => {
+              inbox.refresh();
+              closed.refresh();
+            }}
           >
-            <RefreshIcon size="sm" refreshing={inbox.isPending} />
+            <RefreshIcon size="sm" refreshing={inbox.isPending || closed.isPending} />
           </Button>
         </div>
       </WorkspacePageHeader>
@@ -210,7 +258,9 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
               value={[search.tab]}
               onValueChange={(next) => {
                 const tab = next[0];
-                if (tab === "pullRequest" || tab === "issue") update({ tab, item: undefined });
+                if (tab === "pullRequest" || tab === "issue") {
+                  update({ tab, view: "open", item: undefined });
+                }
               }}
             >
               <Toggle value="pullRequest">
@@ -283,28 +333,38 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
               </SharedTooltipTrigger>
               <ToggleGroup
                 aria-label="State"
-                className="ml-auto"
-                value={[search.state]}
+                className={search.tab === "issue" ? "w-full *:flex-1" : "ml-auto"}
+                value={[search.view]}
                 onValueChange={(next) => {
-                  const state = next[0];
-                  if (state === "open" || state === "closed") update({ state, item: undefined });
+                  const view = VIEWS[search.tab].find(({ value }) => value === next[0]);
+                  if (view !== undefined) update({ view: view.value, item: undefined });
                 }}
               >
-                <Toggle value="open">Open</Toggle>
-                <Toggle value="closed">Closed</Toggle>
+                {VIEWS[search.tab].map(({ value, label }) => (
+                  <Toggle key={value} value={value}>
+                    {label}
+                    {search.tab === "issue" && value !== "done" ? (
+                      <span className="text-3xs text-muted-foreground tabular-nums">
+                        {openItems.filter(
+                          (item) => item.kind === "issue" && bucketOf(item) === value,
+                        ).length || ""}
+                      </span>
+                    ) : null}
+                  </Toggle>
+                ))}
               </ToggleGroup>
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-            {inbox.error !== null ? (
+            {shown.error !== null ? (
               <div className="m-1.5 flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
-                <span>{inbox.error}</span>
-                <Button size="xs" variant="outline" onClick={inbox.refresh}>
+                <span>{shown.error}</span>
+                <Button size="xs" variant="outline" onClick={shown.refresh}>
                   Retry
                 </Button>
               </div>
             ) : null}
-            {inbox.result === null && inbox.isPending ? (
+            {visible.length === 0 && shown.result === null && shown.isPending ? (
               <PullRequestListGhost />
             ) : visible.length === 0 ? (
               <EmptyList
@@ -317,24 +377,34 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
                   <li key={`${item.kind}:${item.number}`}>
                     <InboxRow
                       item={item}
+                      bucket={bucketOf(item)}
                       workspace={workspaceForItem(item, workspaces)}
-                      selected={item === selected}
+                      selected={isSelected(item)}
+                      moves={
+                        item.kind === "pullRequest" || moveIssue === null || meta === null
+                          ? null
+                          : {
+                              states: meta.issueStates,
+                              onMove: (moved, state) => void moveIssue(moved, state),
+                            }
+                      }
                       onSelect={select}
+                      onOpenWorkspace={(workspace) => void openWorkspace(environmentId, workspace)}
                     />
                   </li>
                 ))}
               </ul>
             )}
-            {inbox.result?.truncated ? (
+            {shown.result?.truncated ? (
               <p className="px-3 py-2 text-2xs text-muted-foreground">
-                Showing the 50 most recently updated of each kind.
+                Showing the most recently updated.
               </p>
             ) : null}
           </div>
         </section>
 
         <section aria-label="Details" className="flex min-w-0 flex-1 flex-col">
-          {selected === null || inbox.result === null ? (
+          {selected === null || meta === null ? (
             <Empty>
               <EmptyMedia variant="icon">
                 {search.tab === "issue" ? <CircleDotIcon /> : <PullRequestGlyph.pullRequest />}
@@ -355,7 +425,7 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
                 projectId={projectId}
                 item={selected}
                 repository={repository}
-                viewer={inbox.result.viewer}
+                viewer={meta.viewer}
                 workspace={workspaceForItem(selected, workspaces)}
               />
               <InboxRepositoryContext value={repository}>
@@ -370,7 +440,7 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
                         projectId,
                         repository,
                         number: selected.number,
-                        host: inbox.result.host,
+                        host: meta.host,
                       }}
                       onSelectPullRequest={(reference) => {
                         if (reference.repository.toLowerCase() === repository.toLowerCase()) {
@@ -385,7 +455,7 @@ function ProjectInbox({ project }: { project: ReturnType<typeof useProjects>[num
                       reference={issuePanelReference({
                         projectId,
                         tracker: GITHUB_TRACKER,
-                        host: inbox.result.host,
+                        host: meta.host,
                         scope: repository,
                         key: String(selected.number),
                       })}

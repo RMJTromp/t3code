@@ -1,11 +1,20 @@
-import type { Workspace, WorkspaceId } from "@t3tools/contracts";
+import {
+  ISSUE_IN_PROGRESS,
+  ISSUE_TODO,
+  IssueTrackerKind,
+  type Workspace,
+  type WorkspaceId,
+} from "@t3tools/contracts";
 import { CheckIcon, LayersIcon, Link2OffIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 
+import { issuePanelReference } from "../../components/issue/useIssueIntentPrefetch";
 import { Command, CommandInput, CommandItem, CommandList } from "../../components/ui/command";
 import { Dialog, DialogPopup, DialogTitle } from "../../components/ui/dialog";
 import { PickerRowContent } from "../../components/ui/picker-row-content";
 import { toastManager } from "../../components/ui/toast";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { issueEnvironment, refreshIssueLists } from "../../state/issues";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import {
@@ -73,15 +82,37 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
     });
     setPending(false);
     if (result._tag !== "Success") return;
+    const { issueMove } = result.value;
+    if (issueMove === "moved") {
+      const { host, pathname } = new URL(item.url);
+      const reference = issuePanelReference({
+        projectId,
+        tracker: IssueTrackerKind.make("github"),
+        host,
+        scope: pathname.split("/").slice(1, 3).join("/"),
+        key: String(item.number),
+      });
+      appAtomRegistry.refresh(issueEnvironment.detail({ environmentId, input: reference }));
+    }
+    refreshIssueLists(environmentId);
     const replaced =
       item.kind === "issue" ? workspace?.linkedIssueNumber : workspace?.linkedPullRequestNumber;
+    const destination = workspace === null ? ISSUE_TODO : ISSUE_IN_PROGRESS;
+    const notes = [
+      issueMove === "moved" ? `Moved to ${destination}.` : undefined,
+      issueMove === "failed" ? `Could not move it to ${destination}.` : undefined,
+      replaced == null ? undefined : `It replaces ${noun} #${replaced} there.`,
+    ].filter((note) => note !== undefined);
     toastManager.add({
-      type: "success",
+      type: issueMove === "failed" ? "warning" : "success",
       title:
         workspace === null
           ? `Unlinked #${item.number}`
           : `Linked #${item.number} to ${workspaceLabel(workspace)}`,
-      ...(replaced == null ? {} : { description: `It replaces ${noun} #${replaced} there.` }),
+      ...(notes.length === 0 ? {} : { description: notes.join(" ") }),
+      ...(workspace === null && current !== null && current.status !== "archived"
+        ? { actionProps: { children: "Undo", onClick: () => void link(current) } }
+        : {}),
     });
     close();
   };

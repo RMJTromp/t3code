@@ -32,6 +32,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
+import * as InboxService from "../inbox/InboxService.ts";
 import { pickCityName } from "./cityNames.ts";
 import {
   forkGuardWorktreeRemoval,
@@ -446,6 +447,7 @@ const storedWorkspace = (
     behindRemoteBy: null,
     mergeAgentThreadId: null,
     linkedIssueNumber: null,
+    issueReturnedAt: null,
     linkedPullRequestNumber: null,
     ...overrides,
   },
@@ -950,6 +952,77 @@ describe("WorkspaceService", () => {
       assert.equal(registry.ownerOf(older.workspace.worktreePath)?.status, "archived");
     }).pipe(
       Effect.provideService(WorkspaceOwnership, registry),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.live("gives an archived workspace's issue back unless the work goes on or was merged", () => {
+    const fixture = makeFixture();
+    const issues = { oslo: 1, lima: 2, rome: 3 };
+    const archived = ["oslo", "lima", "rome"] as const;
+    for (const name of archived) {
+      const folder = NodePath.join(fixture.root, name);
+      git(fixture.root, "worktree", "add", "-b", `fork/${name}`, folder, "main");
+    }
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "gh"),
+      [
+        "#!/bin/sh",
+        '[ "$(basename "$(pwd)")" = lima ] || exit 1',
+        `echo '{"state":"MERGED","isDraft":false,"mergedAt":"2026-10-20T00:00:00Z","baseRefName":"main"}'`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    const returned: Array<number> = [];
+    const started = Deferred.makeUnsafe<number>();
+
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      for (const name of archived) {
+        yield* store.save(storedWorkspace(fixture, name, { linkedIssueNumber: issues[name] }));
+      }
+      yield* store.save(
+        storedWorkspace(fixture, "kyiv", { linkedIssueNumber: issues.rome, status: "failed" }),
+      );
+      const service = yield* WorkspaceService.make;
+      for (const name of archived) {
+        const workspaceId = WorkspaceId.make(`ws-${name}`);
+        yield* service.archive({ workspaceId });
+        yield* awaitWorkspace(
+          service,
+          (workspace) =>
+            workspace.id === workspaceId &&
+            workspace.status === "archived" &&
+            (name !== "oslo" || workspace.issueReturnedAt !== null),
+        );
+      }
+      assert.deepEqual(returned, [issues.oslo]);
+
+      yield* service.unarchive(WorkspaceId.make("ws-oslo"));
+      const restored = yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === "ws-oslo" && workspace.status === "ready",
+      );
+      assert.isNull(restored.issueReturnedAt);
+      assert.equal(yield* Deferred.await(started), issues.oslo);
+    }).pipe(
+      Effect.provideService(InboxService.InboxService, {
+        returnIssue: ({ number }: { number: number }) =>
+          Effect.sync(() => {
+            returned.push(number);
+            return "moved" as const;
+          }),
+        startIssue: ({ number }: { number: number }) =>
+          Effect.as(Deferred.succeed(started, number), "moved" as const),
+      } as never),
+      Effect.ensuring(Effect.sync(restorePath)),
       Effect.scoped,
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
     );

@@ -15,7 +15,8 @@ import * as InboxService from "../inbox/InboxService.ts";
 import * as WorkspaceService from "./WorkspaceService.ts";
 import * as WorkspaceStore from "./WorkspaceStore.ts";
 
-export const ForkWorkspaceLayer = Layer.mergeAll(WorkspaceService.layer, InboxService.layer).pipe(
+export const ForkWorkspaceLayer = WorkspaceService.layer.pipe(
+  Layer.provideMerge(InboxService.layer),
   Layer.provide(WorkspaceStore.layer),
   Layer.provide(ProcessRunner.layer),
 );
@@ -44,7 +45,7 @@ export const makeForkWorkspaceHandlers = Effect.gen(function* () {
         case "runScript":
           return workspaces.runProjectScript(command).pipe(withWorkspace);
         case "linkItem":
-          return workspaces.linkItem(command).pipe(Effect.map((workspace) => ({ workspace })));
+          return workspaces.linkItem(command);
         case "updateFromBase":
           return workspaces.updateFromBase(command.workspaceId).pipe(
             Effect.map(({ workspace, outcome, pushed, agentThreadId, mergeSource }) => ({
@@ -69,6 +70,12 @@ export const makeForkWorkspaceHandlers = Effect.gen(function* () {
           return workspaces
             .readIssue(command)
             .pipe(Effect.map((issue) => ({ workspace: null, issues: [issue] })));
+        case "startIssue":
+          return Option.isNone(inbox)
+            ? Effect.fail(noInbox)
+            : inbox.value
+                .startIssue(command)
+                .pipe(Effect.map((issueMove) => ({ workspace: null, issueMove })));
         case "inbox":
           return Option.isNone(inbox)
             ? Effect.fail(noInbox)

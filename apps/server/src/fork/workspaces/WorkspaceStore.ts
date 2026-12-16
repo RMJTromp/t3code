@@ -1,4 +1,5 @@
 import {
+  type ProjectId,
   ProjectWorkspaceScripts,
   ThreadId,
   Workspace,
@@ -25,6 +26,10 @@ export class WorkspaceStore extends Context.Service<
   {
     readonly list: Effect.Effect<ReadonlyArray<StoredWorkspace>, WorkspaceError>;
     readonly save: (record: StoredWorkspace) => Effect.Effect<void, WorkspaceError>;
+    /** Issues linked to a project's workspaces that are not archived. */
+    readonly liveIssueNumbers: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<number>, WorkspaceError>;
     readonly listProjectScripts: Effect.Effect<
       ReadonlyArray<ProjectWorkspaceScripts>,
       WorkspaceError
@@ -157,6 +162,18 @@ const make = Effect.gen(function* () {
     );
   }).pipe(Effect.mapError(persistenceError("Could not read workspaces")));
 
+  const liveIssueNumbers = (projectId: ProjectId) =>
+    sql<{ number: number }>`
+      SELECT DISTINCT json_extract(payload_json, '$.linkedIssueNumber') AS number
+      FROM fork_workspaces
+      WHERE project_id = ${projectId}
+        AND json_extract(payload_json, '$.linkedIssueNumber') IS NOT NULL
+        AND json_extract(payload_json, '$.status') NOT IN ('archived', 'archiving')
+    `.pipe(
+      Effect.map((rows) => rows.map((row) => row.number)),
+      Effect.mapError(persistenceError("Could not read linked issues")),
+    );
+
   const save = Effect.fn("WorkspaceStore.save")(
     function* (record: StoredWorkspace) {
       const payload = yield* encodeWorkspace(record.workspace);
@@ -206,7 +223,13 @@ const make = Effect.gen(function* () {
     Effect.mapError(persistenceError("Could not save project scripts")),
   );
 
-  return WorkspaceStore.of({ list, save, listProjectScripts, saveProjectScripts });
+  return WorkspaceStore.of({
+    list,
+    save,
+    liveIssueNumbers,
+    listProjectScripts,
+    saveProjectScripts,
+  });
 });
 
 export const layer = Layer.effect(WorkspaceStore, make);

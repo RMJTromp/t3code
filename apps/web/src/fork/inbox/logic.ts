@@ -1,4 +1,11 @@
-import type { InboxAttentionReason, InboxItem, InboxItemKind, Workspace } from "@t3tools/contracts";
+import {
+  issueBucket,
+  type InboxAttentionReason,
+  type InboxItem,
+  type InboxItemKind,
+  type IssueBucket,
+  type Workspace,
+} from "@t3tools/contracts";
 
 import type { NewWorkspaceSeed } from "../workspaces/dialogStore";
 
@@ -82,6 +89,22 @@ export function workspaceForItem(
   return ranked[0] ?? null;
 }
 
+export function inboxBucket(item: InboxItem, workspace: Workspace | null): IssueBucket {
+  if (item.kind === "pullRequest") return item.state === "open" ? "open" : "done";
+  return issueBucket(
+    item,
+    workspace !== null && workspace.status !== "archived" && workspace.status !== "archiving",
+  );
+}
+
+const PICK_UP_ORDER = ["todo", "open", "backlog", "draft"];
+
+/** What to pick up first; equal ones keep the newest activity on top. */
+export function pickUpRank(item: InboxItem): number {
+  const rank = PICK_UP_ORDER.indexOf(item.issueState?.name.toLowerCase() ?? "");
+  return rank === -1 ? 0 : rank;
+}
+
 /** The issue and pull request a workspace already carries, such as "Issue #12 · PR #30". */
 export function workspaceWorkLabel(workspace: Workspace): string | null {
   const pullRequest =
@@ -146,7 +169,7 @@ export function inboxActionPrompt(
     case "investigate":
       return `Investigate issue ${ref}. Read it with \`gh issue view ${item.number} --comments\`, find the cause in the code, and report what you found and how you would fix it. Don't change any code yet.`;
     case "fix":
-      return `Fix issue ${ref}. Read it with \`gh issue view ${item.number} --comments\`, implement the fix, run the checks that cover it, then open a pull request that closes #${item.number}.`;
+      return `Fix issue ${ref}. Read it with \`gh issue view ${item.number} --comments\`, implement the fix, run the checks that cover it, then open a pull request with \`Closes #${item.number}\` in its description.`;
     case "review":
       return `Review pull request ${ref}. Read the description and diff with \`gh pr view ${item.number}\` and \`gh pr diff ${item.number}\`, then list real problems by severity with file and line. Don't push changes.`;
     case "address-reviews":

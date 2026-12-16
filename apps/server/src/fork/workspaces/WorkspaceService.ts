@@ -5,6 +5,7 @@ import {
   WorkspaceError,
   WorkspaceId,
   WorkspaceProjectFileConfig,
+  type IssueMoveOutcome,
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type ThreadId,
@@ -70,6 +71,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
+import * as InboxService from "../inbox/InboxService.ts";
 import { nameWorkspaceBranch } from "./branchNaming.ts";
 import { pickCityName } from "./cityNames.ts";
 import { WorkspaceOwnership } from "./WorkspaceOwnership.ts";
@@ -114,10 +116,17 @@ export class WorkspaceService extends Context.Service<
     readonly runProjectScript: (
       input: WorkspaceRunScriptInput,
     ) => Effect.Effect<Workspace, WorkspaceError>;
-    /** An item belongs to one workspace, so linking it takes it from any other. */
-    readonly linkItem: (
-      input: WorkspaceLinkItemInput,
-    ) => Effect.Effect<Workspace | null, WorkspaceError>;
+    /**
+     * An item belongs to one workspace, so linking it takes it from any other. Linking an issue
+     * also starts it on GitHub, and unlinking it sends it back to Todo.
+     */
+    readonly linkItem: (input: WorkspaceLinkItemInput) => Effect.Effect<
+      {
+        readonly workspace: Workspace | null;
+        readonly issueMove?: IssueMoveOutcome;
+      },
+      WorkspaceError
+    >;
     readonly setProjectScripts: (
       scripts: ProjectWorkspaceScripts,
     ) => Effect.Effect<ProjectWorkspaceScripts, WorkspaceError>;
@@ -239,6 +248,8 @@ const awaitingBranchName = (workspace: Workspace): string | null =>
     : null;
 const isWorkspaceError = Schema.is(WorkspaceError);
 
+const isLive = ({ status }: Workspace): boolean => status !== "archived" && status !== "archiving";
+
 export const make = Effect.gen(function* () {
   const store = yield* WorkspaceStore;
   const git = yield* GitWorkflowService.GitWorkflowService;
@@ -253,6 +264,7 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
   const ownership = yield* WorkspaceOwnership;
+  const inbox = yield* Effect.serviceOption(InboxService.InboxService);
   const fileSystem = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
 
@@ -1013,6 +1025,34 @@ export const make = Effect.gen(function* () {
     return pr;
   });
 
+  /** A branch whose pull request merged before the workspace existed is being reused. */
+  const mergedHere = (workspace: Workspace, pr: Option.Option<GhPullRequestState>) => {
+    const mergedAt = Option.getOrNull(pr)?.mergedAt;
+    return mergedAt != null && Date.parse(mergedAt) >= Date.parse(workspace.createdAt);
+  };
+
+  /** Its issue has no pull request on this branch and no other workspace, so nobody has it now. */
+  const leavesIssueBehind = Effect.fn("WorkspaceService.leavesIssueBehind")(function* (
+    workspace: Workspace,
+  ) {
+    if (workspace.linkedIssueNumber === null || Option.isNone(inbox)) return false;
+    const elsewhere = snapshot().some(
+      (other) =>
+        other.id !== workspace.id &&
+        other.projectId === workspace.projectId &&
+        other.linkedIssueNumber === workspace.linkedIssueNumber &&
+        isLive(other),
+    );
+    if (elsewhere) return false;
+    const pr = yield* recentPullRequestOf(workspace, { fresh: true });
+    return !isOpen(pr) && !mergedHere(workspace, pr);
+  });
+
+  const returnIssueOf = ({ projectId, linkedIssueNumber }: Workspace) =>
+    linkedIssueNumber === null || Option.isNone(inbox)
+      ? Effect.succeed("unchanged" as const)
+      : inbox.value.returnIssue({ projectId, number: linkedIssueNumber });
+
   /** Commits the branch's upstream lacks; a branch without one counts as having them. */
   const hasUnpushedCommits = (cwd: string) =>
     runGit(cwd, ["rev-list", "--count", "@{upstream}..HEAD"]).pipe(
@@ -1193,9 +1233,7 @@ export const make = Effect.gen(function* () {
   ) {
     if (workspace.status !== "ready" || archivedAfterMerge.has(workspace.id)) return;
     const pr = yield* recentPullRequestOf(workspace);
-    // A branch whose pull request merged before the workspace existed is being reused.
-    const mergedAt = Option.getOrNull(pr)?.mergedAt;
-    if (mergedAt == null || Date.parse(mergedAt) < Date.parse(workspace.createdAt)) return;
+    if (!mergedHere(workspace, pr)) return;
     const members = yield* memberThreads(workspace);
     if (members.some(isBusyInBackground)) return;
     for (const chat of members) {
@@ -1584,9 +1622,15 @@ export const make = Effect.gen(function* () {
           behindRemoteBy: null,
           mergeAgentThreadId: null,
           linkedIssueNumber: linkedIssueNumber ?? null,
+          issueReturnedAt: null,
           linkedPullRequestNumber: null,
         };
         yield* put({ workspace, archivedThreadIds: [], log: "" });
+        if (linkedIssueNumber !== undefined && Option.isSome(inbox)) {
+          yield* inbox.value
+            .startIssue({ projectId, number: linkedIssueNumber })
+            .pipe(Effect.forkIn(backgroundScope));
+        }
         yield* fork(workspace.id, "Creating the workspace", provision(workspace.id));
         if (firstMessage !== undefined && setupThreadId !== undefined) {
           // The workspace exists either way; without the chat, the client keeps the prompt.
@@ -1713,6 +1757,8 @@ export const make = Effect.gen(function* () {
       return yield* workspaceError("agents-running", "An agent started while archiving.");
     }
     const project = yield* loadProject(workspace.projectId);
+    // Asked while the folder is still there, because gh finds the pull request from it.
+    const abandoned = yield* leavesIssueBehind(workspace);
     if (yield* exists(workspace.worktreePath)) {
       appendLog(workspaceId, `Removing ${workspace.worktreePath}…\n`);
       yield* withWorkspaceLease(
@@ -1742,6 +1788,9 @@ export const make = Effect.gen(function* () {
       error: null,
       archivedAt: yield* nowIso,
     });
+    if (abandoned && (yield* returnIssueOf(workspace)) === "moved") {
+      yield* setStatus(workspaceId, "archived", { issueReturnedAt: yield* nowIso });
+    }
   });
 
   const archive: WorkspaceService["Service"]["archive"] = (input) =>
@@ -1846,8 +1895,14 @@ export const make = Effect.gen(function* () {
             ? null
             : `${stillArchived.length} chat${stillArchived.length === 1 ? "" : "s"} could not be reopened.`,
         archivedAt: null,
+        issueReturnedAt: null,
       },
     }));
+    if (workspace.linkedIssueNumber !== null && Option.isSome(inbox)) {
+      yield* inbox.value
+        .startIssue({ projectId: workspace.projectId, number: workspace.linkedIssueNumber })
+        .pipe(Effect.forkIn(backgroundScope));
+    }
     const setupOk = yield* runScript(workspaceId, "setup");
     if (!setupOk) {
       yield* update(workspaceId, (record) => ({
@@ -2024,7 +2079,17 @@ export const make = Effect.gen(function* () {
           workspace[field] === number,
       );
       yield* Effect.forEach(previous, ({ id }) => setLink(id, null), { discard: true });
-      return linked;
+      if (kind !== "issue" || Option.isNone(inbox)) return { workspace: linked };
+      if (linked === null) {
+        const left = previous.find(isLive);
+        return left !== undefined && (yield* leavesIssueBehind(left))
+          ? { workspace: null, issueMove: yield* returnIssueOf(left) }
+          : { workspace: null };
+      }
+      return {
+        workspace: linked,
+        issueMove: yield* inbox.value.startIssue({ projectId, number }),
+      };
     },
   );
 

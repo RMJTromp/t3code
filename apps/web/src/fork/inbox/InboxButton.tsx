@@ -64,7 +64,7 @@ export function InboxButton({
                   projectId,
                   tab: "pullRequest",
                   scope: "mine",
-                  state: "open",
+                  view: "open",
                 },
               })
             }

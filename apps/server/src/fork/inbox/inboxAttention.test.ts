@@ -10,6 +10,7 @@ const pullRequest = (activityAt: string | null) => ({
   title: "Add retries",
   url: "https://github.com/acme/app/pull/7",
   state: "open" as const,
+  issueState: null,
   isDraft: false,
   author: actor("Me"),
   assignees: [],

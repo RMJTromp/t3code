@@ -26,6 +26,7 @@ function workspace(overrides: Partial<Workspace>): Workspace {
     behindRemoteBy: null,
     mergeAgentThreadId: null,
     linkedIssueNumber: null,
+    issueReturnedAt: null,
     linkedPullRequestNumber: null,
     ...overrides,
   };
@@ -53,6 +54,7 @@ function item(overrides: Partial<InboxItem>): InboxItem {
     checks: null,
     reviewRequested: false,
     closingPullRequests: [],
+    issueState: null,
     latestExternalActivity: null,
     attention: [],
     ...overrides,
@@ -67,7 +69,7 @@ describe("workspaceForItem", () => {
       number: 40,
       headBranch: null,
       baseBranch: null,
-      closingPullRequests: [{ number: 12, headBranch: "fix-login" }],
+      closingPullRequests: [{ number: 12, headBranch: "fix-login", isDraft: false }],
     });
     expect(workspaceForItem(issue, [workspace({}), fixing])?.id).toBe(fixing.id);
   });

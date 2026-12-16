@@ -783,7 +783,7 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  ForkWorkspaceLayer, // fork:workspaces
+  ForkWorkspaceLayer.pipe(Layer.provide(layerIssueService)), // fork:workspaces
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,

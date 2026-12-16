@@ -333,8 +333,8 @@ export function compactRelativeTime(label: string): string {
 }
 
 /**
- * The issue as a fenced Markdown block, then a blank line so typing continues
- * below it. The fence outgrows any backtick run in the body, so the body's own
+ * The issue as a fenced Markdown block, how to link a pull request to it, then a
+ * blank line so typing continues below it. The fence outgrows any backtick run in the body, so the body's own
  * code blocks cannot close it early.
  */
 export function formatIssueForPrompt(issue: WorkspaceIssue): string {
@@ -343,7 +343,7 @@ export function formatIssueForPrompt(issue: WorkspaceIssue): string {
   const fence = "`".repeat(Math.max(3, longestRun + 1));
   const heading = `## [#${issue.number}: ${issue.title}](${issue.url})`;
   const content = body.length > 0 ? `${heading}\n\n${body}` : heading;
-  return `${fence}md\n${content}\n${fence}\n\n`;
+  return `${fence}md\n${content}\n${fence}\n\nIf you open a pull request, put \`Closes #${issue.number}\` in its description.\n\n`;
 }
 
 /**

@@ -50,6 +50,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     behindRemoteBy: null,
     mergeAgentThreadId: null,
     linkedIssueNumber: null,
+    issueReturnedAt: null,
     linkedPullRequestNumber: null,
     ...overrides,
   };
@@ -343,14 +344,14 @@ describe("formatIssueForPrompt", () => {
 
   it("fences the issue and leaves a blank line to keep typing after", () => {
     expect(formatIssueForPrompt({ ...issue, body: "Steps\n" })).toBe(
-      "```md\n## [#12: Crash on start](https://example.com/12)\n\nSteps\n```\n\n",
+      "```md\n## [#12: Crash on start](https://example.com/12)\n\nSteps\n```\n\nIf you open a pull request, put `Closes #12` in its description.\n\n",
     );
   });
 
   it("outgrows the body's own fences", () => {
     const formatted = formatIssueForPrompt({ ...issue, body: "```ts\nboom()\n```" });
     expect(formatted.startsWith("````md\n")).toBe(true);
-    expect(formatted.endsWith("\n````\n\n")).toBe(true);
+    expect(formatted).toContain("\nboom()\n```\n````\n\n");
   });
 });
 

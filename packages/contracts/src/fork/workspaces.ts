@@ -133,6 +133,10 @@ export const Workspace = Schema.Struct({
   linkedIssueNumber: Schema.NullOr(PositiveInt).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** When archiving sent the linked issue back to Todo; restoring clears it. */
+  issueReturnedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** A pull request linked by hand; one on its branch or checkout belongs to it without this. */
   linkedPullRequestNumber: Schema.NullOr(PositiveInt).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -269,7 +273,11 @@ export const WorkspaceCommand = Schema.Union([
     projectId: ProjectId,
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   }),
-  Schema.Struct({ type: Schema.Literal("readIssue"), projectId: ProjectId, number: PositiveInt }),
+  Schema.Struct({
+    type: Schema.Literals(["readIssue", "startIssue"]),
+    projectId: ProjectId,
+    number: PositiveInt,
+  }),
   Schema.Struct({
     type: Schema.Literal("inbox"),
     projectId: ProjectId,
@@ -288,6 +296,9 @@ export const WorkspaceCommand = Schema.Union([
 ]);
 export type WorkspaceCommand = typeof WorkspaceCommand.Type;
 
+export const IssueMoveOutcome = Schema.Literals(["moved", "unchanged", "failed"]);
+export type IssueMoveOutcome = typeof IssueMoveOutcome.Type;
+
 /** `needs-agent`: the merge hit conflicts or local changes and was undone, for an agent to redo. */
 export const WorkspaceUpdateOutcome = Schema.Literals(["updated", "up-to-date", "needs-agent"]);
 export type WorkspaceUpdateOutcome = typeof WorkspaceUpdateOutcome.Type;
@@ -304,6 +315,8 @@ export const WorkspaceCommandResult = Schema.Struct({
   issues: Schema.optional(Schema.Array(WorkspaceIssue)),
   pullRequests: Schema.optional(Schema.Array(WorkspacePullRequest)),
   inbox: Schema.optional(InboxResult),
+  /** What linking, unlinking or starting an issue did to its GitHub status. */
+  issueMove: Schema.optional(IssueMoveOutcome),
 });
 export type WorkspaceCommandResult = typeof WorkspaceCommandResult.Type;
 

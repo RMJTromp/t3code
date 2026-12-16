@@ -13,6 +13,7 @@ import type { EnvironmentId, IssueState, ThreadIssueLink } from "@t3tools/contra
 import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import { forkIssueWritten } from "../fork/inbox/issueWrites"; // fork:inbox
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "./query";
@@ -119,6 +120,7 @@ export function useIssueList(targets: ReadonlyArray<IssueListTarget>): Omit<
 /** After a write made beside the list, such as a state change in the detail panel. */
 export function refreshIssueLists(environmentId: EnvironmentId) {
   mergedIssueLists.refreshEnvironment(appAtomRegistry, environmentId);
+  forkIssueWritten(environmentId); // fork:inbox
 }
 
 const mergedIssueCandidates = createMergedIssueCandidatesAtoms(issueEnvironment.candidates);

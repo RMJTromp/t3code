@@ -1,12 +1,18 @@
-import type { EnvironmentId, Workspace, WorkspaceError } from "@t3tools/contracts";
+import {
+  ISSUE_TODO,
+  type EnvironmentId,
+  type Workspace,
+  type WorkspaceError,
+} from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
+import { refreshIssueLists } from "../../state/issues";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openWorkspaceLog } from "./dialogStore";
 import { sameWorkspacePath, workspaceAcceptsChats } from "./logic";
@@ -97,17 +103,38 @@ export function useArchiveWorkspace() {
   return archive;
 }
 
-/** Toasts when a background archive ends without archiving, with a way to the output. */
-export function ArchiveFailureNotifier({ environmentId }: { environmentId: EnvironmentId }) {
+/** Toasts how a background archive ended: without archiving, or with its issue back in Todo. */
+export function ArchiveNotifier({ environmentId }: { environmentId: EnvironmentId }) {
   const workspaces = useEnvironmentWorkspaces(environmentId);
-  const previous = useRef(new Map<string, Workspace["status"]>());
+  const previous = useRef(new Map<string, Workspace>());
+  const command = useAtomCommand(forkWorkspaceEnvironment.command);
+  const onIssueReturned = useEffectEvent(({ projectId, linkedIssueNumber: number }: Workspace) => {
+    refreshIssueLists(environmentId);
+    if (number === null) return;
+    const toastId = toastManager.add({
+      type: "success",
+      title: `Moved #${number} to ${ISSUE_TODO}`,
+      actionProps: {
+        children: "Undo",
+        onClick: () => {
+          toastManager.close(toastId);
+          void command({ environmentId, input: { type: "startIssue", projectId, number } }).then(
+            () => refreshIssueLists(environmentId),
+          );
+        },
+      },
+    });
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- An archive ends on the server, so only the streamed status change can raise its toast.
   useEffect(() => {
     const seen = previous.current;
     for (const workspace of workspaces) {
       const before = seen.get(workspace.id);
+      if (before?.issueReturnedAt === null && workspace.issueReturnedAt !== null) {
+        onIssueReturned(workspace);
+      }
       if (
-        before === "archiving" &&
+        before?.status === "archiving" &&
         workspace.status !== "archiving" &&
         workspace.status !== "archived"
       ) {
@@ -124,7 +151,7 @@ export function ArchiveFailureNotifier({ environmentId }: { environmentId: Envir
         );
       }
     }
-    previous.current = new Map(workspaces.map((workspace) => [workspace.id, workspace.status]));
+    previous.current = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
   }, [environmentId, workspaces]);
   return null;
 }

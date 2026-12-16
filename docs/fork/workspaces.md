@@ -7,9 +7,9 @@ side by side. Each one is a git worktree named after a city, such as `oslo`.
 
 Click **+** next to a repository in the sidebar to open the new-workspace composer:
 
-- **What do you want to work on?** becomes the workspace's first message. It is sent right away
-  and starts once setup finishes, even if you close the chat or the app, and the chat's composer
-  stays empty so you can queue the next message behind it. Leave it empty to open an empty chat
+- **What do you want to work on?** becomes the workspace's first message. It waits in the chat's
+  queue and is sent once setup finishes, even if you close the chat or the app. Until then you can
+  edit or cancel it, and queue more messages behind it. Leave it empty to open an empty chat
   instead. The footer picks that chat's model, reasoning, and access, like the chat composer.
 - The message box works like the chat composer: Markdown formats as you type, `@` mentions files
   from the repository, `#` tags an open pull request or issue, and `$` or `/` insert the chosen
@@ -40,9 +40,9 @@ name it; the name waits for the message that does. When you point at an issue or
 comes from what the agent found there. A branch that has been pushed or has a pull request
 keeps its name. The name follows your branch naming mode and prefix and
 comes from your Source Control writer or text generation model. The folder keeps its city name, and branches you checked out keep theirs. It opens the first chat right away, and the setup script's
-output streams live in a terminal in the right panel. Your message is sent as soon as the folder
-exists, and the agent starts once setup finishes, even if you have moved on to another workspace.
-If setup fails, the agent still starts, and the workspace shows a warning icon. If the workspace
+output streams live in a terminal in the right panel. Your message stays queued and is sent once
+setup finishes, even if you have moved on to another workspace.
+If setup fails, the message is still sent, and the workspace shows a warning icon. If the workspace
 can't be created, your message stays in the composer.
 
 Hold **⌘** (macOS) or **Ctrl** while clicking **+** to skip the composer and create a workspace

@@ -1,11 +1,13 @@
 import {
   GitCommandError,
   normalizeWorkspacePath,
+  type ThreadId,
   type WorkspaceId,
   type WorkspaceStatus,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 
 export interface WorkspaceOwner {
   readonly workspaceId: WorkspaceId;
@@ -86,6 +88,33 @@ export const forkWorkspaceSetupSettled = (path: string): Effect.Effect<boolean> 
   Effect.flatMap(Effect.service(WorkspaceOwnership), (registry) =>
     Effect.andThen(registry.awaitSetup(path), forkWorkspaceOwnsPath(path)),
   );
+
+export const forkWorkspaceSetupPending = (path: string | null): Effect.Effect<boolean> =>
+  Effect.map(Effect.service(WorkspaceOwnership), (registry) => {
+    const owner = path === null ? null : registry.ownerOf(path);
+    return owner !== null && setupBlocks(owner);
+  });
+
+export const makeForkSetupQueueStarter = Effect.fnUntraced(function* (
+  startQueue: (threadId: ThreadId) => Effect.Effect<void>,
+) {
+  const waits = yield* FiberMap.make<ThreadId>();
+  return (threadId: ThreadId, path: string) =>
+    Effect.flatMap(Effect.service(WorkspaceOwnership), (registry) =>
+      registry.awaitSetup(path).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            const status = registry.ownerOf(path)?.status;
+            return status === "archiving" || status === "archived"
+              ? Effect.void
+              : startQueue(threadId);
+          }),
+        ),
+        FiberMap.run(waits, threadId, { onlyIfMissing: true }),
+        Effect.asVoid,
+      ),
+    );
+});
 
 /** A live workspace's chats settle when its pull request merges, not by upstream's rules. */
 export const forkWithoutWorkspaceChats = <

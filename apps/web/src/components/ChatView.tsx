@@ -301,6 +301,7 @@ import {
   DraftId,
 } from "../composerDraftStore";
 import { WorkspaceTabs } from "../fork/workspaces/WorkspaceTabs"; // fork:workspaces
+import { useWorkspaceSetupPending } from "../fork/workspaces/useWorkspaceSetupPending"; // fork:workspaces
 import { MainFileView } from "../fork/mainFile/MainFileView"; // fork:main-file
 import { SidebarSplit } from "../fork/sidebar/SidebarSplit"; // fork:sidebar
 import { SidebarScriptItems, useHasSidebarScripts } from "../fork/sidebar/SidebarScriptItems"; // fork:sidebar
@@ -1865,8 +1866,15 @@ export default function ChatView(props: ChatViewProps) {
           })
         : null;
   const activeRunPreparing = activeActivityRun?.status === "preparing";
+  const workspaceSetupPending = useWorkspaceSetupPending(
+    environmentId,
+    activeThread?.worktreePath ?? null,
+  ); // fork:workspaces
   const sendQueuesBehindSetup =
-    isServerThread && (activeRunPreparing || activeActivityRun?.status === "starting");
+    isServerThread &&
+    (activeRunPreparing ||
+      workspaceSetupPending || // fork:workspaces
+      activeActivityRun?.status === "starting");
   const [setupQueueSendThreadKey, setSetupQueueSendThreadKey] = useState<string | null>(null);
   const downloadFileAttachment = async (attachment: ChatFileAttachment) => {
     const connection = readPreparedConnection(environmentId);
@@ -1945,15 +1953,17 @@ export default function ChatView(props: ChatViewProps) {
     ...timelineEntriesInput,
     visibleTurnItems: serverTimelineRows,
   });
-  const draftTimelineEntries = optimisticUserMessages.map(
-    (message) =>
-      ({
-        id: message.id,
-        kind: "message",
-        createdAt: message.createdAt,
-        message,
-      }) as const,
-  );
+  const draftTimelineEntries = optimisticUserMessages
+    .filter((message) => message.inputIntent !== "queued_turn") // fork:workspaces
+    .map(
+      (message) =>
+        ({
+          id: message.id,
+          kind: "message",
+          createdAt: message.createdAt,
+          message,
+        }) as const,
+    );
   const timelineEntries = isServerThread ? serverTimelineEntries : draftTimelineEntries;
   const readPromptHistory = createPromptHistoryReader({
     threadRef: isServerThread ? routeThreadDetailRef : null,
@@ -3576,6 +3586,7 @@ export default function ChatView(props: ChatViewProps) {
     activeEnvironmentUnavailable,
     isSendBusy,
     sendQueuesBehindSetup,
+    workspaceSetupPending, // fork:workspaces
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
@@ -3750,7 +3761,7 @@ export default function ChatView(props: ChatViewProps) {
     steerShortcuts[0] ??
     null;
   const queuedRunsControl =
-    isServerThread && activeThread ? (
+    (isServerThread || workspaceSetupPending) /* fork:workspaces */ && activeThread ? (
       <>
         <QueuedRunsControl
           ref={queuedRunsControlRef}
@@ -3763,7 +3774,7 @@ export default function ChatView(props: ChatViewProps) {
           threadId={activeThread.id}
           optimisticMessages={optimisticUserMessages}
           editingRunId={queuedRunEdit.editingRunId}
-          workspaceMissing={missingWorkspace !== null}
+          workspaceMissing={missingWorkspace !== null || workspaceSetupPending} // fork:workspaces
           editBlockedReason={queuedRunEditBlockedReason(
             { openQuestionCount: pendingUserInputs.length },
             messages,
@@ -4277,7 +4288,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
-                  isPreparingWorktree={isPreparingWorktree}
+                  isPreparingWorktree={isPreparingWorktree || workspaceSetupPending} // fork:workspaces
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase === null ? null : (

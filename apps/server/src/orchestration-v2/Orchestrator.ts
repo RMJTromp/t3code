@@ -254,6 +254,10 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import {
+  forkWorkspaceSetupPending,
+  makeForkSetupQueueStarter,
+} from "../fork/workspaces/WorkspaceOwnership.ts"; // fork:workspaces
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -2839,6 +2843,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return;
       }
+
+      if (yield* forkWorkspaceSetupPending(projection.thread.worktreePath)) return; // fork:workspaces
 
       if (yield* cancelStaleQuestionWakes(projection)) {
         projection = yield* readCommandProjection(threadId, recentRuns);
@@ -8495,9 +8501,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command))) ===
         0 &&
       !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);
+    // fork:workspaces
+    const replacesCancelledFirstMessage =
+      command.titleSeed !== undefined &&
+      command.createdBy === "user" &&
+      projection.thread.titleRenamed !== true &&
+      projection.runs.length > 0 &&
+      projection.runs.every((run) => run.status === "cancelled" && run.startedAt === null);
     if (
       !isNativeMaintenanceCommand(command) &&
       (seedsUntitledThread ||
+        replacesCancelledFirstMessage || // fork:workspaces
         (command.createdBy === "user" &&
           // A draft opened by `/compact` is titled after it, so only a chosen title stays here.
           projection.thread.titleRenamed !== true &&
@@ -9037,7 +9051,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "defer_start" ||
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
-    const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
+    // fork:workspaces
+    const queuesBehindSetup =
+      activeRun === undefined &&
+      startsOrQueuesRun &&
+      (yield* forkWorkspaceSetupPending(projection.thread.worktreePath));
+    if (queuesBehindSetup && projection.thread.worktreePath !== null)
+      yield* startQueueAfterSetup(command.threadId, projection.thread.worktreePath);
+    const shouldQueue =
+      (queueBehindRun !== undefined || queuesBehindSetup) /* fork:workspaces */ &&
+      startsOrQueuesRun;
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -9099,9 +9122,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queueProviderThread =
         activeProviderThread ??
         projection.providerThreads.find(
-          (candidate) => candidate.id === queueBehindRun.providerThreadId,
+          (candidate) => candidate.id === queueBehindRun?.providerThreadId,
         );
-      if (queueProviderThread === undefined) {
+      if (queueProviderThread === undefined && queueBehindRun !== undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -9113,7 +9136,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
       const targetProviderThread = freshContext
         ? undefined
-        : modelSelection.instanceId === queueProviderThread.providerInstanceId
+        : modelSelection.instanceId === queueProviderThread?.providerInstanceId
           ? queueProviderThread
           : rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0];
       const queuedAdapter = yield* providerAdapters
@@ -9161,7 +9184,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
       const rootNodeId = idAllocator.derive.rootNode({ runId });
       const checkpointScope =
-        queueBehindRun.status === "preparing" || worktreeMissingRun !== undefined
+        queuesBehindSetup || // fork:workspaces
+        queueBehindRun?.status === "preparing" ||
+        worktreeMissingRun !== undefined
           ? null
           : yield* resolveCheckpointCwd(projection.thread, modelSelection).pipe(
               Effect.flatMap((cwd) =>
@@ -19405,6 +19430,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // One thread's reactions run in event order; a reaction waiting on one thread's lock must
   // not hold up another thread's.
   const threadReactions = yield* KeyedLock.makeRunner<ThreadId>();
+
+  // fork:workspaces
+  const startQueueAfterSetup = yield* makeForkSetupQueueStarter((threadId) =>
+    threadReactions.run(
+      threadId,
+      threadDispatch
+        .withLock(threadId, startNextQueuedRun(threadId))
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to start the queue after setup", { threadId, cause }),
+          ),
+        ),
+    ),
+  );
 
   // A failed capture writes no run update, so react again once it gives up; a successful one
   // repeats the update itself.

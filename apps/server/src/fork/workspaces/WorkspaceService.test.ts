@@ -924,6 +924,37 @@ describe("WorkspaceService", () => {
     );
   });
 
+  it.live("lets go of a reused folder once its last live workspace is archived", () => {
+    const fixture = makeFixture();
+    const registry = makeWorkspaceOwnershipRegistry();
+    const older = storedWorkspace(fixture, "oslo");
+    const newer = storedWorkspace(fixture, "lima", {
+      worktreePath: older.workspace.worktreePath,
+      status: "archived",
+      createdAt: "2026-11-01T00:00:00.000Z",
+      archivedAt: "2026-11-02T00:00:00.000Z",
+    });
+    git(fixture.root, "worktree", "add", "-b", "fork/oslo", older.workspace.worktreePath, "main");
+
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(older);
+      yield* store.save(newer);
+      const service = yield* WorkspaceService.make;
+
+      yield* service.archive({ workspaceId: older.workspace.id });
+      yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === older.workspace.id && workspace.status === "archived",
+      );
+      assert.equal(registry.ownerOf(older.workspace.worktreePath)?.status, "archived");
+    }).pipe(
+      Effect.provideService(WorkspaceOwnership, registry),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
   it.effect("turns operations a restart interrupted into explicit retries", () => {
     const fixture = makeFixture();
     return Effect.gen(function* () {

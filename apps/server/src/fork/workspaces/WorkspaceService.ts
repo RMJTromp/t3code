@@ -299,7 +299,8 @@ export const make = Effect.gen(function* () {
     lockFor(workspaceId).withPermits(1)(effect);
 
   const syncOwnership = (workspace: Workspace) => {
-    if (workspaceForPath(snapshot(), workspace.worktreePath)?.id !== workspace.id) return;
+    const winner = workspaceForPath(snapshot(), workspace.worktreePath);
+    if (winner !== null && winner.id !== workspace.id && winner.status !== "archived") return;
     ownership.set(
       workspace.id,
       [

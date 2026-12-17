@@ -11,6 +11,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
 import { hasNotificationSound, playNotificationSound } from "../../threadNotifications";
+import { isHiddenByProfile } from "../profiles/store";
 import { sameWorkspacePath } from "./logic";
 import { useEnvironmentWorkspaces } from "./state";
 import {
@@ -45,7 +46,12 @@ export function TerminalActivityWatcher({ environmentId }: { environmentId: Envi
     const inView = sameWorkspacePath(activePath, workspace.worktreePath);
     if (!inView) markTerminalFinished(environmentId, workspace.worktreePath);
     const away = !inView || document.visibilityState !== "visible" || !document.hasFocus();
-    if (away && !isWorkspaceScriptTerminalId(run.terminalId) && soundEnabled()) {
+    if (
+      away &&
+      !isWorkspaceScriptTerminalId(run.terminalId) &&
+      !isHiddenByProfile({ environmentId, projectId: workspace.projectId }) &&
+      soundEnabled()
+    ) {
       void playNotificationSound("completion", soundEnabled);
     }
   });

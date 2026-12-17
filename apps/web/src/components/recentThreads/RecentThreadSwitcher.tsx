@@ -28,6 +28,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { useQuietThreadShell } from "../../state/entities";
+import { readProfileThreads } from "../../fork/profiles/store"; // fork:profiles
 import { useEnvironmentIdentities, useEnvironmentMachines } from "../../state/environments";
 import { environmentThreadShells } from "../../state/threads";
 import {
@@ -100,9 +101,9 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
 
   // Persisted, non-archived, non-hidden, non-moved threads (includes subagents opened in main view).
   const openableThreadKeys = () => {
-    const active = registry
-      .get(environmentThreadShells.visibleThreadShellsAtom)
-      .filter((t) => t.archivedAt === null);
+    const active = readProfileThreads(
+      registry.get(environmentThreadShells.visibleThreadShellsAtom), // fork:profiles
+    ).filter((t) => t.archivedAt === null);
     const moved = movedThreadCopyKeys(active);
     return new Set(
       active

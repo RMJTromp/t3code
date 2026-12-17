@@ -38,6 +38,7 @@ import {
   forkSuppressesCompletion,
 } from "../fork/workspaces/notificationHold"; // fork:workspaces
 import { forkHiddenThreadIds } from "../fork/workspaces/registry"; // fork:workspaces
+import { readProfileProjectKeys, subscribeProfiles } from "../fork/profiles/store"; // fork:profiles
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
   resolveThreadListStatus,
@@ -523,13 +524,16 @@ export function startThreadNotifications(
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
-    scopedProjectKeys = scope.scopedProjectKeys;
+    scopedProjectKeys =
+      readProfileProjectKeys(registry.get(environmentProjects.projectsAtom)) ?? // fork:profiles
+      scope.scopedProjectKeys;
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
     if (state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys) syncProjectScope();
   });
   const unsubscribeProjects = [
+    subscribeProfiles(syncProjectScope), // fork:profiles
     registry.subscribe(environmentProjects.projectsAtom, syncProjectScope),
     registry.subscribe(primaryEnvironmentIdAtom, syncProjectScope),
   ];

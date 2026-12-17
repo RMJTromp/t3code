@@ -58,6 +58,7 @@ import {
   type NewWorkspacePreset,
   type NewWorkspaceSeed,
 } from "./dialogStore";
+import { useProfileProjects } from "../profiles/useProfileScope";
 import { useCreateWorkspace } from "./useOpenWorkspace";
 
 type Project = ReturnType<typeof useProjects>[number];
@@ -70,20 +71,18 @@ const projectKey = (project: { environmentId: EnvironmentId; id: ProjectId }) =>
  * where it branches from or what it checks out, and the first chat's model.
  */
 export function NewWorkspaceComposer({ preset }: { preset: NewWorkspacePreset }) {
-  const projects = useProjects().filter((project) => project.isScratch !== true);
-  const [selectedKey, setSelectedKey] = useState(() =>
-    preset.environmentId && preset.projectId
-      ? projectKey({ environmentId: preset.environmentId, id: preset.projectId })
-      : null,
-  );
-  const project =
-    projects.find((candidate) => projectKey(candidate) === selectedKey) ??
-    (projects.length === 1 ? projects[0] : undefined);
-  const close = () => closeWorkspaceDialog("newWorkspace");
   const presetKey =
     preset.environmentId && preset.projectId
       ? projectKey({ environmentId: preset.environmentId, id: preset.projectId })
       : null;
+  const projects = useProfileProjects(useProjects(), presetKey).filter(
+    (project) => project.isScratch !== true,
+  );
+  const [selectedKey, setSelectedKey] = useState(presetKey);
+  const project =
+    projects.find((candidate) => projectKey(candidate) === selectedKey) ??
+    (projects.length === 1 ? projects[0] : undefined);
+  const close = () => closeWorkspaceDialog("newWorkspace");
 
   return (
     <Dialog

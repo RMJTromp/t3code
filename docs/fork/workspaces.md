@@ -54,6 +54,23 @@ you have not added yet, use **Add repository** first.
 Starting a new chat in a repository from anywhere else, such as the command palette or a shortcut,
 opens it in the workspace you are viewing, or asks you to create one.
 
+## Profiles
+
+A profile is a named set of repositories, such as Work or School. Open the menu at the top of the
+sidebar and choose **New profile…**, name it, and pick its repositories. A repository can be in more
+than one. Switch from the same menu, or with **Switch to …** in the command palette.
+
+While a profile is active, other repositories and their chats stay out of the sidebar, the command
+palette, the project pickers, and notifications. Switching opens the chat you last visited in that
+profile. A repository you add joins the active profile. A repository in no profile shows only under
+**All projects**.
+
+The repository of the chat you have open always shows, also when it is outside the profile. Chats
+without a repository show in every profile. Settings, Usage, and the Issues and Pull requests pages
+still cover every repository.
+
+Profiles belong to the browser or desktop app where you made them. They do not sync to other devices.
+
 ## Chats
 
 Open a workspace from the sidebar to see its chats as tabs above the conversation, in the order

@@ -40,6 +40,9 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { InboxButton } from "../inbox/InboxButton";
+import { ProfileMenu } from "../profiles/ProfileMenu";
+import { useProfiles } from "../profiles/store";
+import { useProfileProjects } from "../profiles/useProfileScope";
 import { openNewWorkspaceDialog, openWorkspaceLog } from "./dialogStore";
 import {
   compactRelativeTime,
@@ -93,7 +96,8 @@ export default function WorkspaceSidebar() {
   const toggle = (key: string, fallback: boolean) =>
     setExpanded((current) => ({ ...current, [key]: !(current[key] ?? fallback) }));
 
-  const repositories = projects.filter((project) => project.isScratch !== true);
+  const { active: profile } = useProfiles();
+  const repositories = useProfileProjects(projects).filter((project) => project.isScratch !== true);
   const subagentsByEnv = subagentsByEnvironment(threads);
   const looseChats = threads
     .filter(
@@ -117,9 +121,9 @@ export default function WorkspaceSidebar() {
         <SidebarGroup className="flex-1">
           <div className="flex flex-1 flex-col gap-3">
             <div className="flex items-center gap-1 px-1">
-              <span className="flex-1 text-sidebar-muted-foreground text-xs font-medium">
-                Workspaces
-              </span>
+              <div className="-ml-2 flex min-w-0 flex-1">
+                <ProfileMenu />
+              </div>
               <Button
                 size="icon-xs"
                 variant="ghost-muted"
@@ -159,7 +163,9 @@ export default function WorkspaceSidebar() {
               ))}
               {repositories.length === 0 ? (
                 <li className="px-2 py-4 text-center text-muted-foreground/60 text-xs">
-                  Add a repository, then create a workspace in it.
+                  {profile === null
+                    ? "Add a repository, then create a workspace in it."
+                    : `No repositories in ${profile.name}.`}
                 </li>
               ) : null}
             </ul>

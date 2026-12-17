@@ -9,6 +9,7 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { createLiveRegion } from "../hooks/useLiveRegion";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
+import { readProfileThreads, subscribeProfiles } from "../fork/profiles/store"; // fork:profiles
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../threadRoutes";
 import {
   type BackgroundThreadMemory,
@@ -41,7 +42,7 @@ export function startBackgroundThreadAnnouncements(
   let openThreadKey = readOpenThreadKey(router);
 
   const update = () => {
-    const threads = registry.get(environmentThreadShells.quietThreadShellsAtom);
+    const threads = readProfileThreads(registry.get(environmentThreadShells.quietThreadShellsAtom)); // fork:profiles
     const liveEnvironmentIds = registry.get(liveShellEnvironmentIdsAtom);
     const now = new Date().toISOString();
     const snapshots: BackgroundThreadSnapshot[] = [];
@@ -73,6 +74,7 @@ export function startBackgroundThreadAnnouncements(
   };
 
   const unsubscribes = [
+    subscribeProfiles(update), // fork:profiles
     registry.subscribe(environmentThreadShells.quietThreadShellsAtom, update),
     registry.subscribe(liveShellEnvironmentIdsAtom, update),
     router.subscribe("onResolved", updateOpenThread),

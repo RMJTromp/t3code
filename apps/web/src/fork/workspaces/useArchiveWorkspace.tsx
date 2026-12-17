@@ -15,6 +15,7 @@ import { stackedThreadToast } from "../../components/ui/toastHelpers";
 import { refreshIssueLists } from "../../state/issues";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openWorkspaceLog } from "./dialogStore";
+import { isHiddenByProfile } from "../profiles/store";
 import { sameWorkspacePath, workspaceAcceptsChats } from "./logic";
 import { forkWorkspaceEnvironment, useEnvironmentWorkspaces } from "./state";
 import { useActiveWorkspaceLocation } from "./useActiveWorkspaceLocation";
@@ -110,7 +111,7 @@ export function ArchiveNotifier({ environmentId }: { environmentId: EnvironmentI
   const command = useAtomCommand(forkWorkspaceEnvironment.command);
   const onIssueReturned = useEffectEvent(({ projectId, linkedIssueNumber: number }: Workspace) => {
     refreshIssueLists(environmentId);
-    if (number === null) return;
+    if (number === null || isHiddenByProfile({ environmentId, projectId })) return;
     const toastId = toastManager.add({
       type: "success",
       title: `Moved #${number} to ${ISSUE_TODO}`,
@@ -136,7 +137,8 @@ export function ArchiveNotifier({ environmentId }: { environmentId: EnvironmentI
       if (
         before?.status === "archiving" &&
         workspace.status !== "archiving" &&
-        workspace.status !== "archived"
+        workspace.status !== "archived" &&
+        !isHiddenByProfile({ environmentId, projectId: workspace.projectId })
       ) {
         toastManager.add(
           stackedThreadToast({

@@ -297,6 +297,8 @@ import {
 } from "../fork/searchEverywhere/SearchEverywhereTabs"; // fork:search-everywhere
 import { isSearchEverywhereOpen, useSearchEverywhereTab } from "../fork/searchEverywhere/state"; // fork:search-everywhere
 import { useSearchEverywhereAllGroups } from "../fork/searchEverywhere/allTabGroups"; // fork:search-everywhere
+import { useProfilePaletteItems } from "../fork/profiles/useProfilePaletteItems"; // fork:profiles
+import { addProjectToActiveProfile } from "../fork/profiles/store"; // fork:profiles
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -665,6 +667,7 @@ function OpenCommandPaletteDialog(props: {
     useQuietThreadProjection(activeThreadRefForSubagents)?.projection ?? null;
   const activeDescendantSubagentShells = useDescendantSubagentShells(activeThreadRefForSubagents);
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
+  const profilePaletteItems = useProfilePaletteItems(); // fork:profiles
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -754,6 +757,7 @@ function OpenCommandPaletteDialog(props: {
     project: EnvironmentProject | null,
     projectOpen: ReturnType<typeof captureProjectOpen>,
   ): Promise<void> => {
+    addProjectToActiveProfile(projectRef); // fork:profiles
     if (!projectOpen.isCurrent()) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
@@ -1994,6 +1998,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  actionItems.push(...profilePaletteItems); // fork:profiles
   actionItems.push(changeThemeItem);
   actionItems.push(changeAppearanceItem);
 
@@ -2425,6 +2430,7 @@ function OpenCommandPaletteDialog(props: {
       cwd,
     );
     if (existing) {
+      addProjectToActiveProfile(scopeProjectRef(existing.environmentId, existing.id)); // fork:profiles
       // Adding an archived project's folder again brings the project back.
       if (existing.archivedAt != null) {
         void updateProject({
@@ -2834,6 +2840,10 @@ function OpenCommandPaletteDialog(props: {
     void suggestAppAccessForRemote(
       addProjectCloneFlow.environmentId,
       addProjectCloneFlow.remoteUrl,
+    );
+    // fork:profiles
+    addProjectToActiveProfile(
+      scopeProjectRef(addProjectCloneFlow.environmentId, startResult.value.projectId),
     );
     const palette = useCommandPaletteStore.getState();
     if (

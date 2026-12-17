@@ -1,3 +1,4 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment"; // fork:profiles
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   findProjectByPath,
@@ -19,6 +20,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { reportProjectFailure } from "./useProjectGroupUpdate";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { addProjectToActiveProfile } from "../fork/profiles/store"; // fork:profiles
 
 /**
  * Opens a folder on this computer as a project in this computer's environment: an
@@ -77,6 +79,7 @@ export function useOpenLocalWorkspace() {
             ? error
             : new Error(m(msg("T3 Code could not add the project.")));
         }
+        addProjectToActiveProfile(scopeProjectRef(environmentId, projectId)); // fork:profiles
         return projectId;
       },
       waitForProject: async (projectRef) => {

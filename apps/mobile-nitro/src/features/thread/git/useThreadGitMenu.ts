@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import type { ScopedThreadRef, VcsStatusResult } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { msg, plural, part, select } from "gt-i18n";
 import { useRef } from "react";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -192,7 +193,7 @@ export function useThreadGitMenu(input: {
   );
   const reconciledPullRequests = useReconciledThreadPullRequests(
     threadRef.environmentId,
-    shell?.pullRequests,
+    shell ? listedPullRequestLinks(shell) : undefined, // fork:branch-pr
   );
   const busy = git.operationLabel !== null;
   const isRepo = status?.isRepo ?? true;

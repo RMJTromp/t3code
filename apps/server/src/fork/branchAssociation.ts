@@ -29,11 +29,9 @@ type BranchThread = Pick<
 
 type PullRequestTarget = ThreadPullRequestKey & { readonly url: string };
 
-/** Workflows record a step's outputs from its links, and a thread off any branch has no rule. */
 const unrestricted = (thread: Pick<BranchThread, "branch" | "lineage">) =>
   thread.lineage.workflowStep === true || thread.branch === null;
 
-/** Status sync records the branch's PR later, so one this thread just opened counts too. */
 function branchPullRequestKey(thread: BranchThread): ThreadPullRequestKey | null {
   if (thread.branchPullRequest != null) return legacyThreadPullRequestKey(thread.branchPullRequest);
   return (
@@ -75,7 +73,6 @@ export const agentMayLinkPullRequest = Effect.fn("BranchAssociation.agentMayLink
   },
 );
 
-/** Takes out of `targets` every pull request the thread may not link, and returns those. */
 export const dropForeignPullRequests = Effect.fn("BranchAssociation.dropForeignPullRequests")(
   function* (
     pullRequests: PullRequestService.PullRequestService["Service"],
@@ -104,7 +101,6 @@ export const createdOnThreadBranch = (
   headBranch === thread.branch ||
   isBranchPullRequest(thread, target);
 
-/** Shell commands and stack layers link on their own only where the branch rule does not apply. */
 export const autoLinks = (engine: Orchestrator.OrchestratorV2["Service"], threadId: ThreadId) =>
   engine.getThreadShell(threadId).pipe(
     Effect.map((thread) => thread !== null && unrestricted(thread)),

@@ -1282,7 +1282,7 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
   );
   const gitStatus = useEnvironmentQuery(
     leaseLiveStatus &&
-      thread.linkedPullRequest == null &&
+      (thread.branch != null || thread.linkedPullRequest == null) && // fork:branch-pr
       (thread.branch != null || thread.worktreePath !== null) &&
       gitCwd !== null
       ? vcsEnvironment.status({
@@ -1298,7 +1298,7 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
   const displayedPrInput = {
     threadBranch: thread.branch,
     gitStatus: visibleGitStatus,
-    linkedPullRequest: thread.linkedPullRequest,
+    linkedPullRequest: thread.branch == null ? thread.linkedPullRequest : null, // fork:branch-pr
     linkedPullRequestStatus: linkedPullRequest,
     pullRequests: thread.pullRequests,
   };
@@ -1491,7 +1491,8 @@ export function ThreadSearchPullRequestNumber({
   // A branch PR can match search without belonging to the linked group, even at the same number.
   const inGroup =
     matchesCurrent ||
-    visibleThreadPullRequests(thread.pullRequests ?? []).some(
+    visibleThreadPullRequests(branchPullRequestLinks(thread)).some(
+      // fork:branch-pr
       (link) => match !== undefined && referencesNameLink(match.references, link.url),
     );
   const presentation = resolveThreadPullRequestBadgePresentation(

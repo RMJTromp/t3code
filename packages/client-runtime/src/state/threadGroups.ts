@@ -6,6 +6,11 @@ import {
   threadPullRequestKeyOf,
   visibleThreadPullRequests,
 } from "../threadPullRequests.ts";
+import {
+  branchPullRequestLinks,
+  listedPullRequestLinks,
+  referencedPullRequest,
+} from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { ThreadListSection } from "./threadList.ts";
 
@@ -60,6 +65,7 @@ export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
 
 type GroupMember = Pick<
   EnvironmentThreadShell,
+  | "branch" // fork:branch-pr
   | "environmentId"
   | "projectId"
   | "modelSelection"
@@ -70,13 +76,11 @@ type GroupMember = Pick<
 
 function pullRequestIdentity(thread: GroupMember) {
   // Every shown link counts: a row with a second pull request shows a badge its sibling does not.
-  if (thread.pullRequests && resolveThreadCurrentPullRequestLink(thread.pullRequests)) {
-    return visibleThreadPullRequests(thread.pullRequests)
-      .map(threadPullRequestKeyOf)
-      .sort()
-      .join("\n");
+  const pullRequests = branchPullRequestLinks(thread); // fork:branch-pr
+  if (resolveThreadCurrentPullRequestLink(pullRequests)) {
+    return visibleThreadPullRequests(pullRequests).map(threadPullRequestKeyOf).sort().join("\n");
   }
-  const legacy = thread.linkedPullRequest ?? thread.branchPullRequest;
+  const legacy = referencedPullRequest(thread); // fork:branch-pr
   return legacy ? threadPullRequestKeyOf(legacyThreadPullRequestKey(legacy)) : null;
 }
 
@@ -186,9 +190,9 @@ export function threadGroupPullRequestCount(members: readonly GroupMember[]) {
   // A fork keeps its source's pull requests, so count each one once.
   const keys = new Set<string>();
   for (const thread of members) {
-    const visible = visibleThreadPullRequests(thread.pullRequests);
+    const visible = visibleThreadPullRequests(listedPullRequestLinks(thread)); // fork:branch-pr
     for (const link of visible) keys.add(threadPullRequestKeyOf(link));
-    const legacy = thread.linkedPullRequest ?? thread.branchPullRequest;
+    const legacy = referencedPullRequest(thread); // fork:branch-pr
     if (visible.length === 0 && legacy) {
       keys.add(threadPullRequestKeyOf(legacyThreadPullRequestKey(legacy)));
     }

@@ -60,7 +60,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { inferReviewCommentFenceLanguage, type ReviewCommentContext } from "~/reviewCommentContext";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
-import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
+import { branchPullRequestLinks, referencedPullRequest } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 
 export const PULL_REQUEST_MERGE_METHOD_LABELS: Record<PullRequestMergeMethod, string> = {
   merge: msg("Merge"),
@@ -250,7 +250,7 @@ export function threadPullRequestPanelTarget(thread: {
       url: current.url,
     };
   }
-  return thread.linkedPullRequest ?? thread.branchPullRequest ?? null;
+  return referencedPullRequest(thread); // fork:branch-pr
 }
 
 export function pullRequestHandoffLabels(

@@ -4,6 +4,7 @@ import { type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import { branchPullRequestLinks, referencedPullRequest } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 
 import {
   scopedThreadKey,
@@ -633,9 +634,8 @@ function OpenCommandPaletteDialog(props: {
         : {
             threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
             title: activeThread.title,
-            pullRequests: activeThread.pullRequests,
-            linkedPullRequestUrl:
-              activeThread.linkedPullRequest?.url ?? activeThread.branchPullRequest?.url ?? null,
+            pullRequests: branchPullRequestLinks(activeThread), // fork:branch-pr
+            linkedPullRequestUrl: referencedPullRequest(activeThread)?.url ?? null, // fork:branch-pr
           },
   });
   const copyActiveThreadReference = async () => {

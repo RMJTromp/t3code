@@ -23,6 +23,7 @@ import {
   threadPullRequestKeyOf,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useNavigation } from "@react-navigation/native";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 
@@ -95,7 +96,7 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const supportsPullRequestLinks = (runtime?.serverConfig ?? null) !== null;
   const reconciledPullRequests = useReconciledThreadPullRequests(
     thread?.environmentId ?? null,
-    thread?.pullRequests ?? NO_LINKED_PULL_REQUESTS,
+    thread ? listedPullRequestLinks(thread) : NO_LINKED_PULL_REQUESTS, // fork:branch-pr
   );
   const linkedPullRequests = supportsPullRequestLinks
     ? reconciledPullRequests

@@ -70,6 +70,11 @@ import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import {
+  branchPullRequestLinks,
+  listedPullRequestLinks,
+  referencedPullRequest,
+} from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
@@ -2415,7 +2420,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const supportsThreadPullRequests = serverConfig !== null;
   const visiblePullRequests = visibleThreadPullRequests(
-    (activeThreadShell ?? activeThread)?.pullRequests ?? [],
+    listedPullRequestLinks(activeThreadShell ?? activeThread ?? {}), // fork:branch-pr
   );
   const visiblePullRequestCount = visiblePullRequests.length;
   const pullRequestsSurfaceAvailable =
@@ -2503,6 +2508,11 @@ export default function ChatView(props: ChatViewProps) {
     threadBranch: activeThread?.branch ?? null,
     gitStatus: gitStatusQuery.data ?? null,
   });
+  const referencedThreadPullRequest = referencedPullRequest({
+    branch: activeThread?.branch,
+    linkedPullRequest: linkedThreadPullRequest,
+    branchPullRequest: activeThreadShell?.branchPullRequest ?? activeThread?.branchPullRequest,
+  }); // fork:branch-pr
   const proactivePullRequestsKey = pullRequestsSurfaceAvailable
     ? JSON.stringify(
         visiblePullRequests.map((link) => [link.host, link.repository, link.number]).sort(),
@@ -2873,8 +2883,8 @@ export default function ChatView(props: ChatViewProps) {
         : {
             threadRef: activeThreadRef,
             title: activeThread?.title ?? "",
-            pullRequests: activeThread?.pullRequests,
-            linkedPullRequestUrl: linkedThreadPullRequest?.url ?? null,
+            pullRequests: activeThread && branchPullRequestLinks(activeThread), // fork:branch-pr
+            linkedPullRequestUrl: referencedThreadPullRequest?.url ?? null, // fork:branch-pr
           },
   });
   const copyActiveThreadReference = () => {
@@ -3991,7 +4001,7 @@ export default function ChatView(props: ChatViewProps) {
           supported: supportsPullRequests,
           projectId: activeThread.projectId,
           pullRequests: visiblePullRequests,
-          linkedPullRequest: linkedThreadPullRequest,
+          linkedPullRequest: referencedThreadPullRequest, // fork:branch-pr
           branchPullRequest: activeThreadShell?.branchPullRequest ?? activeThread.branchPullRequest,
           onBack:
             pullRequestsSurfaceAvailable && visiblePullRequestCount > 1

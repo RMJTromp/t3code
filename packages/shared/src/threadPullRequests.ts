@@ -3,7 +3,11 @@ import type { ThreadLinkedPullRequest, ThreadPullRequestLink } from "@t3tools/co
 import { searchedPullRequestLinks } from "./fork/branchAssociation.ts"; // fork:branch-pr
 import { parseUrl } from "./url.ts";
 
-export { branchPullRequestLinks, listedPullRequestLinks } from "./fork/branchAssociation.ts"; // fork:branch-pr
+export {
+  branchPullRequestLinks,
+  listedPullRequestLinks,
+  referencedPullRequest,
+} from "./fork/branchAssociation.ts"; // fork:branch-pr
 
 /** Tombstones prevent sync from re-adding hidden members. */
 export function visibleThreadPullRequests(

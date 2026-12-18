@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var, plural, part, select } from "gt-react";
 import { GitBranchIcon } from "lucide-react";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import {
   useEffect,
   useEffectEvent,
@@ -955,7 +956,7 @@ export function BranchToolbarBranchSelector({
             badge={prBadge}
             environmentId={environmentId}
             projectId={serverThread?.projectId ?? null}
-            pullRequests={serverThread?.pullRequests ?? []}
+            pullRequests={serverThread ? listedPullRequestLinks(serverThread) : []} // fork:branch-pr
             number={prNumber}
             url={prUrl}
             status={prStatus}

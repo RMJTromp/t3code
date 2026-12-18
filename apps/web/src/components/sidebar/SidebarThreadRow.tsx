@@ -12,7 +12,7 @@ import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
+import { branchPullRequestLinks, listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { useDraggable } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -360,12 +360,12 @@ function SidebarThreadTooltip({
       <ThreadHoverCard
         title={thread.title}
         footer={
-          supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
+          supportsMultiplePullRequests && listedPullRequestLinks(thread).length > 0 ? ( // fork:branch-pr
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
               <ThreadPullRequestsMiniList
                 environmentId={thread.environmentId}
                 projectId={thread.projectId}
-                pullRequests={thread.pullRequests}
+                pullRequests={listedPullRequestLinks(thread)} // fork:branch-pr
               />
             </div>
           ) : null
@@ -1438,7 +1438,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         badge={prBadgeShape}
         environmentId={thread.environmentId}
         projectId={thread.projectId}
-        pullRequests={thread.pullRequests}
+        pullRequests={listedPullRequestLinks(thread)} // fork:branch-pr
         number={pr?.number ?? currentLinkedPr?.number}
         url={pr?.url ?? currentLinkedPr?.url}
         status={prStatus}

@@ -39,6 +39,7 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { addProjectToActiveProfile } from "../fork/profiles/store"; // fork:profiles
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
@@ -348,6 +349,10 @@ export function useThreadActionMenu(input: {
         case "turn-into-project": {
           const result = await turnThreadIntoProject(threadRef);
           if (result._tag === "Success") {
+            // fork:profiles
+            addProjectToActiveProfile(
+              scopeProjectRef(threadRef.environmentId, result.value.projectId),
+            );
             toastManager.add({
               type: "success",
               title: m(msg("Project created")),

@@ -24,6 +24,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useDiffPanelStore } from "../../diffPanelStore";
+import { forkOpenDiffDefaults } from "../../fork/diff/diffDefaults"; // fork:diff-defaults
 import { type ThreadPanelPresentation } from "../../rightPanelLayout";
 import {
   selectSelectedRightPanelSurface,
@@ -138,6 +139,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
         "tool-call";
     if (!diffAvailable && !diffOpen && !retainsToolCallDiff) return false;
     if (diffOpen) return close(activeThreadRef);
+    forkOpenDiffDefaults(activeThreadRef); // fork:diff-defaults
     onDiffPanelOpen?.();
     open(activeThreadRef, "diff");
   };
@@ -172,7 +174,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const createBrowserSurfaceStable = useStableCallback(createBrowserSurface);
   const addDiffSurface = () => {
     if (!activeThreadRef || !diffAvailable) return;
-    useDiffPanelStore.getState().selectDefaultScope(activeThreadRef);
+    forkOpenDiffDefaults(activeThreadRef); // fork:diff-defaults
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   };

@@ -31,6 +31,13 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import {
+  agentMayLinkPullRequest,
+  createdOnThreadBranch,
+  dropForeignPullRequests,
+  NOT_BRANCH_PULL_REQUEST,
+  notLinkedNext,
+} from "../../../fork/branchAssociation.ts"; // fork:branch-pr
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
@@ -974,6 +981,8 @@ const make = Effect.gen(function* () {
             : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
+        if (!(yield* agentMayLinkPullRequest(pullRequests, thread, target)))
+          return { ...target, alreadyLinked: false, next: NOT_BRANCH_PULL_REQUEST }; // fork:branch-pr
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
         );
@@ -1009,6 +1018,7 @@ const make = Effect.gen(function* () {
           else if (!targets.some((seen) => threadPullRequestKeysEqual(seen, target.value)))
             targets.push(target.value);
         }
+        const foreign = yield* dropForeignPullRequests(pullRequests, thread, targets); // fork:branch-pr
         const links = threadPullRequestsOf(thread);
         const isLinked = (target: ResolvedTarget) =>
           links.some(
@@ -1044,6 +1054,7 @@ const make = Effect.gen(function* () {
           ...(thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {}),
+          ...notLinkedNext(foreign), // fork:branch-pr
         };
       }),
     ),
@@ -1401,7 +1412,9 @@ const make = Effect.gen(function* () {
           });
         }
         const target = yield* resolveTarget({ url: created.url }, project);
-        yield* linkToThread(thread, target);
+        // fork:branch-pr
+        if (createdOnThreadBranch(thread, created.headBranch, target))
+          yield* linkToThread(thread, target);
         const notes = [
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),

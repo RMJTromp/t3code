@@ -11,6 +11,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { requireClosingIssue } from "../../../fork/branchAssociation.ts"; // fork:branch-pr
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
@@ -281,6 +282,7 @@ const make = Effect.gen(function* () {
             detail: `Project ${projectId} has no ${target.host} issue tracker for ${target.scope}.`,
           });
         }
+        yield* requireClosingIssue(issues, thread, refOf(target), target.issue); // fork:branch-pr
         // Reading the issue proves it exists and names it for the thread's row.
         const issue = target.issue ?? (yield* issues.linkMetadata(refOf(target)));
         const url = target.url ?? issue.url;

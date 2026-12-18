@@ -6,6 +6,7 @@ import { cn } from "~/lib/utils";
 import { JiraIcon, LinearIcon, type Icon } from "~/components/Icons";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 
+import { forkIssueStatusMark } from "../../fork/inbox/issueStatusMark"; // fork:inbox
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PULL_REQUEST_STATE_PRESENTATION } from "../pullRequest/pullRequestIcons";
 
@@ -37,6 +38,7 @@ export function issueStatePresentation(state: IssueState) {
       ...PULL_REQUEST_STATE_PRESENTATION.open,
       label: state.name,
       Icon: CircleDotIcon,
+      ...forkIssueStatusMark(state), // fork:inbox
     };
   }
   if (state.closeReason !== undefined && state.closeReason !== "completed") {

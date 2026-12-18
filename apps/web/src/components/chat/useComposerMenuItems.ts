@@ -36,6 +36,7 @@ import {
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
+import { useForkHashMenu } from "../../fork/workspaces/hashMentions"; // fork:workspaces
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
@@ -77,6 +78,7 @@ export function useComposerMenuItems({
   gitCwd,
   activeThreadId,
   pullRequestProjectId,
+  forkProjectId, // fork:workspaces
   pullRequestRepository,
   threadPullRequests,
   sideChatAvailable,
@@ -98,6 +100,7 @@ export function useComposerMenuItems({
   readonly gitCwd: string | null;
   readonly activeThreadId: ThreadId | null;
   readonly pullRequestProjectId: ProjectId | null;
+  readonly forkProjectId: ProjectId | null; // fork:workspaces
   readonly pullRequestRepository: string | null;
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly sideChatAvailable: boolean;
@@ -156,7 +159,14 @@ export function useComposerMenuItems({
     messages,
   );
 
+  // fork:workspaces
+  const forkHashMenu = useForkHashMenu({
+    environmentId,
+    projectId: forkProjectId,
+    trigger: composerTrigger,
+  });
   const pullRequestListTargets =
+    forkHashMenu.items !== null || // fork:workspaces
     composerTriggerKind !== "pull-request" ||
     pullRequestProjectId === null ||
     (pullRequestTextQuery !== null && settledPullRequestTextQuery === null)
@@ -194,7 +204,8 @@ export function useComposerMenuItems({
         entry.number === settledPullRequestNumber,
     ) === true;
   const exactPullRequestLookup = useEnvironmentQuery(
-    settledPullRequestNumber === null ||
+    forkHashMenu.items !== null || // fork:workspaces
+      settledPullRequestNumber === null ||
       pullRequestProjectId === null ||
       pullRequestRepository === null ||
       recentHasExactPullRequest
@@ -366,6 +377,10 @@ export function useComposerMenuItems({
           (skill.scope ? gt`${{ scope: skill.scope }} skill` : gt`Run provider skill`),
       }));
     }
+    // fork:workspaces
+    if (composerTrigger.kind === "pull-request" && forkHashMenu.items !== null) {
+      return [...forkHashMenu.items];
+    }
     if (
       composerTrigger.kind === "pull-request" &&
       pullRequestProjectId !== null &&
@@ -438,6 +453,7 @@ export function useComposerMenuItems({
     return [];
   })();
   const isLoading =
+    (forkHashMenu.items !== null && forkHashMenu.isLoading) || // fork:workspaces
     (composerTriggerKind === "path" && workspaceEntries.isPending) ||
     ((composerTriggerKind === "skill" || composerTriggerKind === "slash-command") &&
       workspaceSkillsScanning) ||
@@ -451,6 +467,11 @@ export function useComposerMenuItems({
   const emptyState = (() => {
     if (composerTriggerKind === "skill") {
       return gt`No skills found. Try / to browse provider commands.`;
+    }
+    // fork:workspaces
+    if (composerTriggerKind === "pull-request" && forkHashMenu.items !== null) {
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- fork copy stays English
+      return "No open pull request or issue matches.";
     }
     if (composerTriggerKind === "pull-request") {
       if (pullRequestProjectId === null || pullRequestRepository === null) {

@@ -105,6 +105,7 @@ export function useThreadPr(thread: EnvironmentThreadShell | null): ThreadPrPres
         ? { linkedPresentation: null, pullRequestRef: null }
         : resolveThreadPrSource(
             {
+              branch: thread.branch, // fork:branch-pr
               pullRequests,
               linkedPullRequest: thread.linkedPullRequest,
               branchPullRequest: thread.branchPullRequest,

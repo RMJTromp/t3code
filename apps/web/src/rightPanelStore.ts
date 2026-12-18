@@ -18,6 +18,7 @@ import {
 } from "./linkedThreadSurface";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
+import { openFileInMainView } from "./fork/mainFile/store"; // fork:main-file
 
 const RIGHT_PANEL_KINDS = [
   "diff",
@@ -1313,7 +1314,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             ),
           }));
         }),
-      openFile: (ref, requestedPath, line, tabMode = "kept") =>
+      openFile: (ref, requestedPath, line, tabMode = "kept") => {
+        // fork:main-file
+        if (requestedPath !== "." && openFileInMainView(ref, requestedPath, line)) return;
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             if (requestedPath === ".") {
@@ -1353,7 +1356,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                     ),
             };
           }),
-        ),
+        );
+      },
       keepFile: (ref, requestedPath) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));

@@ -55,6 +55,7 @@ export interface BranchNameGenerationInput {
   message: string;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   modelSelection: ModelSelection;
+  forkConversation?: boolean | undefined; // fork:workspaces
   projectId?: ProjectId | null | undefined;
   /** How long to wait for the model's answer once the provider is ready, not for it to start. */
   responseTimeout?: `${number} ${Duration.Unit}` | undefined;
@@ -62,6 +63,7 @@ export interface BranchNameGenerationInput {
 
 export interface BranchNameGenerationResult {
   branch: string;
+  inconclusive?: boolean | undefined; // fork:workspaces
 }
 
 export interface ThreadTitleGenerationInput {

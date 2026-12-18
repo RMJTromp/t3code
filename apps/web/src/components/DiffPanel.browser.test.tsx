@@ -84,6 +84,8 @@ vi.mock("~/state/entities", () => ({
   useThreadCheckpointSummaries: () => state.checkpoints,
   useQuietThreadVisibleTurnItems: () => [],
   useQuietThreadProjection: () => null,
+  readThreadShell: () => state.thread, // fork:main-file
+  readProject: () => state.project, // fork:main-file
 }));
 vi.mock("~/state/filesystem", () => ({
   useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
@@ -173,7 +175,8 @@ vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null 
 import DiffPanel from "./DiffPanel";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { useMainFileStore } from "~/fork/mainFile/store"; // fork:main-file
 
 const cwd = "/project-worktree";
 const errorMessage = "Could not find a common commit between 'origin/orphan' and HEAD.";
@@ -211,6 +214,7 @@ function setup(failedBaseRef: string | null) {
       knownFileKeysByScopeKey: {},
     });
     useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+    useMainFileStore.setState({ byScope: {} }); // fork:main-file
     useComposerDraftStore.setState({
       draftsByThreadKey: {},
       draftThreadsByThreadKey: {},
@@ -292,6 +296,42 @@ function setup(failedBaseRef: string | null) {
   };
 }
 
+it("opens a repository-relative file from a nested project without a remote", async () => {
+  using context = setup("origin/orphan");
+  state.thread = { ...state.thread!, worktreePath: null };
+  const path = "project/back\\slash.txt";
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    files: [{ path, previousPath: null, additions: 1, deletions: 0 }],
+  };
+  state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  state.status = Atom.make(
+    AsyncResult.success({
+      ...AsyncResult.getOrElse(context.registry.get(state.status), () => {
+        throw new Error("Missing status");
+      }),
+      workingTree: { rootPath: "/", files: [], insertions: 0, deletions: 0 },
+    }),
+  );
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByText(path, { exact: true }));
+  // fork:main-file — files open in the main view, not the right panel.
+  expect(Object.values(useMainFileStore.getState().byScope)).toEqual([
+    expect.objectContaining({ kind: "file", relativePath: "back\\slash.txt" }),
+  ]);
+});
+
 // The file panel reads below the thread's folder; anything else goes to the editor.
 it.each([
   { repository: `${cwd}/api`, surface: "file:api/notes.txt" },
@@ -331,11 +371,8 @@ it.each([
     </RegistryContext.Provider>,
   );
   await userEvent.click(screen.getByText(path, { exact: true }));
-  const { activeSurfaceId } = selectThreadRightPanelState(
-    useRightPanelStore.getState().byThreadKey,
-    context.threadRef,
-  );
-  expect(activeSurfaceId?.startsWith("file:") ? activeSurfaceId : null).toBe(surface);
+  const [opened] = Object.values(useMainFileStore.getState().byScope); // fork:main-file
+  expect(opened ? `file:${opened.relativePath}` : null).toBe(surface);
   expect(state.editorOpens).toEqual(surface === null ? [`${repository}/${path}`] : []);
 });
 
@@ -533,10 +570,11 @@ it("opens a tool call diff expanded and uses the path its agent recorded", async
     .element(screen.getByRole("button", { name: "Collapse src/a.ts", exact: true }))
     .toHaveAttribute("aria-expanded", "true");
   await userEvent.click(screen.getByText("src/a.ts", { exact: true }));
+  // fork:main-file — files open in the main view, not the right panel.
   await vi.waitFor(() =>
-    expect(
-      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, context.threadRef),
-    ).toMatchObject({ activeSurfaceId: "file:src/a.ts" }),
+    expect(Object.values(useMainFileStore.getState().byScope)).toEqual([
+      expect.objectContaining({ kind: "file", relativePath: "src/a.ts" }),
+    ]),
   );
 });
 

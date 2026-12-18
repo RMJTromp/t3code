@@ -69,6 +69,7 @@ import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { removeThreadDetailsExpanded } from "../threadDetailsExpandedStore";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
 import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
+import { forkReleasableWorktree } from "../fork/workspaces/registry"; // fork:workspaces
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
@@ -702,7 +703,10 @@ export function useThreadActions() {
         [...knownProjects, ...currentLiveProjects, ...freshArchived.value.projects],
       );
     };
-    const orphanedWorktreePath = await findOrphanedWorktreePath(survivingThreads);
+    const orphanedWorktreePath = forkReleasableWorktree(
+      threadRef.environmentId,
+      await findOrphanedWorktreePath(survivingThreads),
+    ); // fork:workspaces
     const displayWorktreePath = orphanedWorktreePath
       ? formatWorktreePathForDisplay(orphanedWorktreePath)
       : null;

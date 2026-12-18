@@ -3,11 +3,15 @@ import {
   resolveThreadCurrentPullRequestLink,
   resolveThreadPullRequestBadge,
 } from "@t3tools/client-runtime/thread-pull-requests";
+import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 
 import { reconciledThreadPullRequests } from "../../state/pullRequestObservations.ts";
 import { pullRequestStatus } from "../pull-requests/pullRequestPresentation.ts";
 
-type BadgeThread = Pick<EnvironmentThreadShell, "environmentId" | "pullRequests">;
+type BadgeThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "pullRequests" | "branch" | "branchPullRequest" // fork:branch-pr
+>;
 
 /**
  * A thread row's pull request badge from its linked pull requests, as apps/mobile's
@@ -59,6 +63,6 @@ function presentThreadPrBadge(pullRequests: BadgeThread["pullRequests"]) {
  */
 export function threadPrBadge(thread: BadgeThread) {
   return presentThreadPrBadge(
-    reconciledThreadPullRequests(thread.environmentId, thread.pullRequests),
+    reconciledThreadPullRequests(thread.environmentId, branchPullRequestLinks(thread)), // fork:branch-pr
   );
 }

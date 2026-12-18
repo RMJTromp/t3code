@@ -4,6 +4,7 @@ import { type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import { branchPullRequestLinks, referencedPullRequest } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 
 import {
   scopedThreadKey,
@@ -291,6 +292,14 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
+import {
+  handleSearchEverywhereKeyDown,
+  SearchEverywhereTabs,
+} from "../fork/searchEverywhere/SearchEverywhereTabs"; // fork:search-everywhere
+import { isSearchEverywhereOpen, useSearchEverywhereTab } from "../fork/searchEverywhere/state"; // fork:search-everywhere
+import { useSearchEverywhereAllGroups } from "../fork/searchEverywhere/allTabGroups"; // fork:search-everywhere
+import { useProfilePaletteItems } from "../fork/profiles/useProfilePaletteItems"; // fork:profiles
+import { addProjectToActiveProfile } from "../fork/profiles/store"; // fork:profiles
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -373,7 +382,12 @@ export function CommandPalette({ children }: { children: ReactNode }) {
             eventDetails.cancel();
             return;
           }
-          if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
+          if (
+            !open &&
+            eventDetails.reason === "escape-key" &&
+            state.mode !== "command" &&
+            !isSearchEverywhereOpen() // fork:search-everywhere
+          ) {
             eventDetails.cancel();
             dispatchCommandPalette({ _tag: "BackToCommand" });
             return;
@@ -415,6 +429,7 @@ function CommandPaletteDialog(props: {
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
+  const searchEverywhereTab = useSearchEverywhereTab(); // fork:search-everywhere
 
   return (
     <CommandDialogPopup
@@ -425,9 +440,14 @@ function CommandPaletteDialog(props: {
             ? gt`Search project contents`
             : gt`Command palette`
       }
-      className={cn("overflow-hidden", props.mode === "content" && "h-105")}
+      className={cn(
+        "overflow-hidden",
+        props.mode === "content" && "h-105",
+        searchEverywhereTab !== null && "h-105 max-w-2xl [&_[data-slot=command-footer]]:mt-auto", // fork:search-everywhere
+      )}
       data-command-palette="true"
       data-palette-mode={props.mode}
+      onKeyDownCapture={handleSearchEverywhereKeyDown} // fork:search-everywhere
       data-testid="command-palette"
       finalFocus={() => {
         if (restoreWorkspaceFocusFromPalette()) return false;
@@ -443,6 +463,7 @@ function CommandPaletteDialog(props: {
         props.setOpen(false);
       }}
     >
+      <SearchEverywhereTabs /> {/* fork:search-everywhere */}
       <CommandPalettePopupMountMarker />
       {props.mode === "files" ? (
         <ProjectFilePicker setOpen={props.setOpen} />
@@ -613,9 +634,8 @@ function OpenCommandPaletteDialog(props: {
         : {
             threadRef: scopeThreadRef(activeThread.environmentId, activeThread.id),
             title: activeThread.title,
-            pullRequests: activeThread.pullRequests,
-            linkedPullRequestUrl:
-              activeThread.linkedPullRequest?.url ?? activeThread.branchPullRequest?.url ?? null,
+            pullRequests: branchPullRequestLinks(activeThread), // fork:branch-pr
+            linkedPullRequestUrl: referencedPullRequest(activeThread)?.url ?? null, // fork:branch-pr
           },
   });
   const copyActiveThreadReference = async () => {
@@ -647,6 +667,7 @@ function OpenCommandPaletteDialog(props: {
     useQuietThreadProjection(activeThreadRefForSubagents)?.projection ?? null;
   const activeDescendantSubagentShells = useDescendantSubagentShells(activeThreadRefForSubagents);
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
+  const profilePaletteItems = useProfilePaletteItems(); // fork:profiles
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -736,6 +757,7 @@ function OpenCommandPaletteDialog(props: {
     project: EnvironmentProject | null,
     projectOpen: ReturnType<typeof captureProjectOpen>,
   ): Promise<void> => {
+    addProjectToActiveProfile(projectRef); // fork:profiles
     if (!projectOpen.isCurrent()) return;
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
@@ -1976,6 +1998,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  actionItems.push(...profilePaletteItems); // fork:profiles
   actionItems.push(changeThemeItem);
   actionItems.push(changeAppearanceItem);
 
@@ -2407,6 +2430,7 @@ function OpenCommandPaletteDialog(props: {
       cwd,
     );
     if (existing) {
+      addProjectToActiveProfile(scopeProjectRef(existing.environmentId, existing.id)); // fork:profiles
       // Adding an archived project's folder again brings the project back.
       if (existing.archivedAt != null) {
         void updateProject({
@@ -2817,6 +2841,10 @@ function OpenCommandPaletteDialog(props: {
       addProjectCloneFlow.environmentId,
       addProjectCloneFlow.remoteUrl,
     );
+    // fork:profiles
+    addProjectToActiveProfile(
+      scopeProjectRef(addProjectCloneFlow.environmentId, startResult.value.projectId),
+    );
     const palette = useCommandPaletteStore.getState();
     if (
       palette.session !== paletteAtStart.session ||
@@ -3038,7 +3066,12 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
-  let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
+  const searchEverywhereGroups = useSearchEverywhereAllGroups(deferredQuery); // fork:search-everywhere
+  let displayedGroups: CommandPaletteView["groups"] = [
+    ...searchEverywhereGroups.leading,
+    ...filteredGroups,
+    ...searchEverywhereGroups.trailing,
+  ]; // fork:search-everywhere
   if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),

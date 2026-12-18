@@ -60,6 +60,8 @@ import {
   useDiffPanelSessionStore,
   useDiffPanelStore,
 } from "../diffPanelStore";
+import { useForkDiffFolds } from "../fork/diff/diffDefaults"; // fork:diff-defaults
+import { useThrottledRevision } from "../fork/diff/useThrottledRevision"; // fork:diff-refresh
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
@@ -78,11 +80,7 @@ import {
   resolveFileDiffPath,
 } from "../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
-import {
-  areAllDiffFilesCollapsed,
-  toggleAllDiffFiles,
-  withNewFilesFolded,
-} from "../lib/diffCollapse";
+import { areAllDiffFilesCollapsed, toggleAllDiffFiles } from "../lib/diffCollapse";
 import { LIVE_REFRESH_MIN_INTERVAL_MS, useLiveRefresh } from "../hooks/useLiveRefresh";
 import {
   useProject,
@@ -160,7 +158,17 @@ const NO_TURN_DIFF_SECTIONS: ReadonlyArray<TurnDiffSection> = [];
 const EMPTY_FILE_TREE_ENTRIES: ReturnType<typeof diffFileTreeEntries> = [];
 const DIFF_FILE_TREE_STORAGE_KEY = "t3code.diffFileTreeOpen";
 
-const EMPTY_COLLAPSED_DIFF_FILE_KEYS: ReadonlySet<string> = new Set();
+// fork:main-file
+export type DiffPresentation =
+  | { readonly kind: "full" }
+  | {
+      readonly kind: "list";
+      readonly selectedPath: string | null;
+      readonly onOpenFile: (filePath: string) => boolean;
+    }
+  | { readonly kind: "file"; readonly path: string; readonly revealRequestId: number };
+const FULL_DIFF_PRESENTATION: DiffPresentation = { kind: "full" };
+const renderNothing = () => null;
 
 // The diff view calls its header slots again for every file whenever the panel renders;
 // memo keeps a file's header from rendering again while its own props are unchanged.
@@ -280,6 +288,8 @@ interface DiffPanelProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   visible: boolean;
+  /** fork:main-file — the sidebar lists files; the main view shows one file's diff. */
+  presentation?: DiffPresentation;
 }
 
 export default function DiffPanel({
@@ -288,6 +298,7 @@ export default function DiffPanel({
   composerDraftTarget,
   workspaceMutationId,
   visible,
+  presentation = FULL_DIFF_PRESENTATION, // fork:main-file
 }: DiffPanelProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -300,7 +311,9 @@ export default function DiffPanel({
     timestampFormat: settings.timestampFormat,
     wordWrap: settings.wordWrap,
   }));
-  const diffLayout = settings.diffLayout;
+  // fork:main-file — a diff opened in the main view starts side by side.
+  const [singleFileLayout, setSingleFileLayout] = useState<"stacked" | "split">("split");
+  const diffLayout = presentation.kind === "file" ? singleFileLayout : settings.diffLayout;
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? settings.wordWrap;
   const diffIgnoreWhitespace =
@@ -542,9 +555,19 @@ export default function DiffPanel({
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
       : null;
-  const selectedFilePath = diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null;
+  // fork:main-file
+  const selectedFilePath =
+    presentation.kind === "file"
+      ? presentation.path
+      : diffSelection.kind === "turn"
+        ? (diffSelection.filePath ?? null)
+        : null;
   const selectedFileRevealRequestId =
-    diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0;
+    presentation.kind === "file"
+      ? presentation.revealRequestId
+      : diffSelection.kind === "turn"
+        ? diffSelection.revealRequestId
+        : 0;
   const selectedTurn =
     selectedRunId === null
       ? undefined
@@ -644,6 +667,13 @@ export default function DiffPanel({
       ? workingTreeStatusRevision(gitCwdStatusQuery.data)
       : branchChangesStatusRevision(gitCwdStatusQuery.data);
   // Read under the workspace mutation id so mutations made while hidden still refetch on show.
+  // fork:diff-refresh
+  const diffRevisionScope = `${threadRef?.environmentId ?? ""}:${threadRef?.threadId ?? ""}:${gitCwd ?? ""}`;
+  const diffRevision = useThrottledRevision(
+    canRefreshGitDiff ? workspaceMutationId : undefined,
+    diffRevisionScope,
+  );
+  const diffStatusRevision = useThrottledRevision(statusRevision, diffRevisionScope);
   const branchDiffPreviewAtom =
     branchDiffPreviewInput && activeThread
       ? revisionedQuery(
@@ -651,8 +681,8 @@ export default function DiffPanel({
             environmentId: activeThread.environmentId,
             input: branchDiffPreviewInput,
           }),
-          canRefreshGitDiff ? workspaceMutationId : undefined,
-          statusRevision === undefined ? {} : { detail: statusRevision },
+          diffRevision, // fork:diff-refresh
+          diffStatusRevision === undefined ? {} : { detail: diffStatusRevision },
         )
       : null;
   const branchDiffPreview = useEnvironmentQuery(branchDiffPreviewAtom, messages);
@@ -745,7 +775,10 @@ export default function DiffPanel({
     void openLink(url, { event });
   };
   const refreshPreviewQuery = branchDiffPreview.refresh;
+  // fork:diff-refresh
+  const [userRefresh, setUserRefresh] = useState<"requested" | "running" | null>(null);
   const refreshDiffFromUserAction = () => {
+    setUserRefresh("requested");
     if (activeThread && branchDiffPreviewInput) {
       reviewEnvironment.markDiffPreviewUserRefresh(atomRegistry, {
         environmentId: activeThread.environmentId,
@@ -980,6 +1013,15 @@ export default function DiffPanel({
   );
 
   const isRefreshingDiff = branchDiffPreview.isPending || areFilePatchesPending;
+  // fork:diff-refresh
+  const nextUserRefresh =
+    userRefresh === "requested" && isRefreshingDiff
+      ? "running"
+      : userRefresh === "running" && !isRefreshingDiff
+        ? null
+        : userRefresh;
+  if (nextUserRefresh !== userRefresh) setUserRefresh(nextUserRefresh);
+  const showRefreshing = nextUserRefresh !== null;
   const repeatedStatPaths = new Set<string>();
   if (lazySource) {
     const seenPaths = new Set<string>();
@@ -1010,54 +1052,43 @@ export default function DiffPanel({
   };
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
-  const defaultCollapsedDiffFileKeys =
-    !toolCallSelection && settings.diffFilesCollapsed
-      ? new Set(diffFileKeys)
-      : EMPTY_COLLAPSED_DIFF_FILE_KEYS;
-  const storedCollapsedDiffFileKeys = useDiffPanelSessionStore((state) =>
-    collapseScopeKey ? state.collapsedFileKeysByScopeKey[collapseScopeKey] : undefined,
-  );
-  const knownDiffFileKeys = useDiffPanelSessionStore((state) =>
-    collapseScopeKey ? state.knownFileKeysByScopeKey[collapseScopeKey] : undefined,
-  );
-  const collapsedDiffFileKeys = withNewFilesFolded(
-    storedCollapsedDiffFileKeys,
-    knownDiffFileKeys,
-    defaultCollapsedDiffFileKeys,
-  );
-  const updateCollapsedDiffFiles = (
-    update: (current: ReadonlySet<string>) => ReadonlySet<string>,
-  ) => {
-    if (!collapseScopeKey) return;
-    useDiffPanelSessionStore
-      .getState()
-      .updateCollapsedFileKeys(
-        collapseScopeKey,
-        diffFileKeys,
-        defaultCollapsedDiffFileKeys,
-        update,
-      );
-  };
+  const { collapsed: collapsedDiffFileKeys, update: updateCollapsedDiffFiles } = useForkDiffFolds(
+    collapseScopeKey,
+    diffFileKeys,
+    !toolCallSelection && settings.diffFilesCollapsed,
+  ); // fork:diff-defaults
   const renderLoadingBoundary = () =>
     remainingFileCount > 0 ? (
       <DiffFileLoadingBoundary load={loadNextFiles} count={remainingFileCount} />
     ) : null;
-  const codeViewFiles = shownFileEntries.map(({ fileDiff, fileKey, fileVersion }) => ({
-    fileDiff,
-    filePath: resolveFileDiffPath(fileDiff),
-    fileKey,
-    fileVersion,
-    collapsed:
-      collapsedDiffFileKeys.has(fileKey) || fileDiff.cacheKey?.endsWith(":pending") === true,
-  }));
+  const codeViewFiles = shownFileEntries
+    .filter(
+      ({ fileDiff }) =>
+        presentation.kind !== "file" || resolveFileDiffPath(fileDiff) === presentation.path,
+    ) // fork:main-file
+    .map(({ fileDiff, fileKey, fileVersion }) => ({
+      fileDiff,
+      filePath: resolveFileDiffPath(fileDiff),
+      fileKey,
+      fileVersion,
+      collapsed:
+        collapsedDiffFileKeys.has(fileKey) || fileDiff.cacheKey?.endsWith(":pending") === true,
+    }));
   const pendingFiles = renderableFiles.filter(
-    (file) => file.cacheKey?.endsWith(":pending") && isFileShown(file),
+    (file) =>
+      file.cacheKey?.endsWith(":pending") &&
+      isFileShown(file) &&
+      (presentation.kind !== "file" || resolveFileDiffPath(file) === presentation.path), // fork:main-file
   );
   const allDiffFilesCollapsed = areAllDiffFilesCollapsed(shownFileKeys, collapsedDiffFileKeys);
   const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
-  const fileTreeEntries = fileTreeOpen
-    ? diffFileTreeEntries(shownFileEntries.map((entry) => entry.fileDiff))
-    : EMPTY_FILE_TREE_ENTRIES;
+  const fileTreeEntries =
+    fileTreeOpen || presentation.kind === "list" // fork:main-file
+      ? diffFileTreeEntries(
+          shownFileEntries.map((entry) => entry.fileDiff),
+          fileStats, // fork:diff-stats
+        )
+      : EMPTY_FILE_TREE_ENTRIES;
   const codeViewReveal = useCodeViewFileReveal();
   // Lazy files that sat above the saved position load again only when asked for.
   const codeViewScroll = useCodeViewScrollRestore(
@@ -1074,6 +1105,7 @@ export default function DiffPanel({
     codeViewReveal.flush();
   });
   const revealDiffFile = (filePath: string) => {
+    if (presentation.kind === "list") return presentation.onOpenFile(filePath); // fork:main-file
     const index = renderableFileEntries.findIndex(
       (candidate) => resolveFileDiffPath(candidate.fileDiff) === filePath,
     );
@@ -1104,7 +1136,13 @@ export default function DiffPanel({
     if (revealDiffFile(selectedFilePath)) {
       externalRevealRef.current = key;
     }
-  }, [collapseScopeKey, selectedFilePath, selectedFileRevealRequestId, revealDiffFile]);
+  }, [
+    collapseScopeKey,
+    selectedFilePath,
+    selectedFileRevealRequestId,
+    revealDiffFile,
+    externalRevealRef,
+  ]);
 
   // A tracked repository's file is named from the thread's folder; on disk it belongs to the
   // repository's own folder, which may sit outside the thread's.
@@ -1761,16 +1799,16 @@ export default function DiffPanel({
                 type="button"
                 size="icon-sm"
                 variant="ghost"
-                aria-label={isRefreshingDiff ? gt`Refreshing diff` : gt`Refresh diff`}
+                aria-label={showRefreshing ? gt`Refreshing diff` : gt`Refresh diff`}
                 onClick={refreshDiffFromUserAction}
               />
             }
-            label={isRefreshingDiff ? gt`Refreshing diff…` : gt`Refresh diff`}
+            label={showRefreshing ? gt`Refreshing diff…` : gt`Refresh diff`}
           >
-            <RefreshIcon size="sm" refreshing={isRefreshingDiff} />
+            <RefreshIcon size="sm" refreshing={showRefreshing} />
           </SharedTooltipTrigger>
         )}
-        {diffFileKeys.length > 0 && (
+        {diffFileKeys.length > 0 && presentation.kind === "full" /* fork:main-file */ && (
           <SharedTooltipTrigger
             render={
               <Button
@@ -1790,7 +1828,13 @@ export default function DiffPanel({
             )}
           </SharedTooltipTrigger>
         )}
-        <span className={cn("contents", narrowHeaderHidden)}>
+        <span
+          className={cn(
+            "contents",
+            narrowHeaderHidden,
+            presentation.kind === "list" && "hidden", // fork:main-file
+          )}
+        >
           <ToggleGroup
             aria-label={gt`Diff layout`}
             className="shrink-0"
@@ -1799,7 +1843,8 @@ export default function DiffPanel({
             onValueChange={(value) => {
               const next = value[0];
               if (next === "stacked" || next === "split") {
-                updateClientSettings({ diffLayout: next });
+                if (presentation.kind === "file") setSingleFileLayout(next); // fork:main-file
+                else updateClientSettings({ diffLayout: next });
               }
             }}
           >
@@ -1811,22 +1856,26 @@ export default function DiffPanel({
             </Toggle>
           </ToggleGroup>
         </span>
-        <SharedTooltipTrigger
-          render={
-            <Toggle
-              aria-label={wordWrap ? gt`Disable diff line wrapping` : gt`Enable diff line wrapping`}
-              variant="ghost"
-              size="sm"
-              pressed={wordWrap}
-              onPressedChange={(pressed) => {
-                setWordWrapOverride(Boolean(pressed));
-              }}
-            />
-          }
-          label={wordWrap ? gt`Disable line wrapping` : gt`Enable line wrapping`}
-        >
-          <TextWrapIcon className="size-3.5" />
-        </SharedTooltipTrigger>
+        {presentation.kind !== "list" /* fork:main-file */ && (
+          <SharedTooltipTrigger
+            render={
+              <Toggle
+                aria-label={
+                  wordWrap ? gt`Disable diff line wrapping` : gt`Enable diff line wrapping`
+                }
+                variant="ghost"
+                size="sm"
+                pressed={wordWrap}
+                onPressedChange={(pressed) => {
+                  setWordWrapOverride(Boolean(pressed));
+                }}
+              />
+            }
+            label={wordWrap ? gt`Disable line wrapping` : gt`Enable line wrapping`}
+          >
+            <TextWrapIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        )}
         <SharedTooltipTrigger
           render={
             <Toggle
@@ -1845,7 +1894,7 @@ export default function DiffPanel({
         >
           <PilcrowIcon className="size-3.5" />
         </SharedTooltipTrigger>
-        {testFileCount > 0 && (
+        {testFileCount > 0 && presentation.kind !== "file" /* fork:main-file */ && (
           <SharedTooltipTrigger
             render={
               <Toggle
@@ -1871,7 +1920,7 @@ export default function DiffPanel({
             <FlaskConicalOffIcon className="size-3.5" />
           </SharedTooltipTrigger>
         )}
-        {diffFileKeys.length > 0 && (
+        {diffFileKeys.length > 0 && presentation.kind === "full" /* fork:main-file */ && (
           <SharedTooltipTrigger
             render={
               <Toggle
@@ -1986,6 +2035,18 @@ export default function DiffPanel({
                   {gt`Show test files`}
                 </InlineButton>
               </div>
+            ) : (lazySource || renderablePatch?.kind === "files") &&
+              presentation.kind === "list" ? (
+              // fork:main-file — the sidebar lists the changed files; each opens in the main view.
+              <DiffFileTree
+                ariaLabel={gt`${{ section: reviewSectionTitle }} files`}
+                entries={fileTreeEntries}
+                selectedPath={presentation.selectedPath}
+                revealRequestId={0}
+                onSelectFile={(filePath) => {
+                  presentation.onOpenFile(filePath);
+                }}
+              />
             ) : (lazySource || renderablePatch?.kind === "files") && !workerPoolReady ? (
               <DiffPanelLoadingState label={selectedPatchLoadingLabel} />
             ) : lazySource || renderablePatch?.kind === "files" ? (
@@ -2036,10 +2097,16 @@ export default function DiffPanel({
                     viewerRef={attachCodeView}
                     onScroll={codeViewScroll.onScroll}
                     codeViewKey={codeViewMountKey}
-                    className="h-full min-h-0 overflow-auto"
+                    className={cn(
+                      "h-full min-h-0 overflow-auto",
+                      // fork:main-file — the last lines scroll clear of the chat box.
+                      presentation.kind === "file" && "pb-(--main-file-bottom-inset)",
+                    )}
                     files={codeViewFiles}
                     pendingFiles={pendingFiles}
-                    renderCodeViewFooter={renderLoadingBoundary}
+                    renderCodeViewFooter={
+                      presentation.kind === "file" ? renderNothing : renderLoadingBoundary
+                    } // fork:main-file
                     sectionId={reviewSectionId}
                     sectionTitle={reviewSectionTitle}
                     composerDraftTarget={composerDraftTarget}
@@ -2106,7 +2173,7 @@ export default function DiffPanel({
                     }}
                   />
                 </div>
-                {fileTreeOpen ? (
+                {fileTreeOpen && presentation.kind === "full" /* fork:main-file */ ? (
                   <FileExplorerPane
                     resizable
                     storageKey="t3code:diff-file-tree-width"

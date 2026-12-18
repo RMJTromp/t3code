@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useGT, useMessages, select, part, plural } from "gt-react-native";
 import { memo, useMemo } from "react";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { Pressable, useWindowDimensions, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -43,7 +44,7 @@ export function useLinkedPullRequestLines(
   const supported = (runtime?.serverConfig ?? null) !== null;
   const pullRequests = useReconciledThreadPullRequests(
     thread?.environmentId ?? null,
-    thread?.pullRequests ?? NO_LINKS,
+    thread ? listedPullRequestLinks(thread) : NO_LINKS, // fork:branch-pr
   );
   return useMemo(
     () => openFirstPullRequestListLines(supported ? pullRequests : []),

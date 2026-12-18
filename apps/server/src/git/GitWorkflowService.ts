@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 
+import { forkGuardWorktreeRemoval } from "../fork/workspaces/WorkspaceOwnership.ts"; // fork:workspaces
+
 import {
   GitManagerError,
   GitCommandError,
@@ -600,7 +602,9 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       },
     ),
     // A bare project has no work tree to resolve; the driver checks the worktree belongs to `cwd`.
-    removeWorktree: git.removeWorktree,
+    removeWorktree: Effect.fn("GitWorkflowService.removeWorktree")(function (input) {
+      return forkGuardWorktreeRemoval(input).pipe(Effect.andThen(git.removeWorktree(input))); // fork:workspaces
+    }),
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(
         Effect.andThen(git.pruneWorktrees(input)),

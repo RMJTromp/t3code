@@ -12,6 +12,13 @@ import { basenameOfPath, resolvePierreIconForEntry, T3_PIERRE_ICONS } from "~/pi
 export interface DiffFileTreeEntry {
   readonly path: string;
   readonly status: GitStatus;
+  /** fork:diff-stats — lines changed, when known; a file still loading has none yet. */
+  readonly stat?: DiffFileStat;
+}
+
+export interface DiffFileStat {
+  readonly additions: number;
+  readonly deletions: number;
 }
 
 function toGitStatus(file: FileDiffMetadata): GitStatus {
@@ -30,15 +37,47 @@ function toGitStatus(file: FileDiffMetadata): GitStatus {
 
 export function diffFileTreeEntries(
   files: ReadonlyArray<FileDiffMetadata>,
+  knownStats?: ReadonlyMap<string, DiffFileStat>,
 ): ReadonlyArray<DiffFileTreeEntry> {
   const statusByPath = new Map<string, GitStatus>();
+  const statByPath = new Map<string, DiffFileStat | null>();
   for (const file of files) {
     const path = resolveFileDiffPath(file);
     const status = toGitStatus(file);
     const previous = statusByPath.get(path);
     statusByPath.set(path, previous === undefined || previous === status ? status : "modified");
+    // fork:diff-stats
+    const counted = statByPath.get(path);
+    const pending = file.cacheKey?.endsWith(":pending") === true;
+    statByPath.set(
+      path,
+      counted === null || pending
+        ? null
+        : file.hunks.reduce(
+            (total, hunk) => ({
+              additions: total.additions + hunk.additionLines,
+              deletions: total.deletions + hunk.deletionLines,
+            }),
+            counted ?? { additions: 0, deletions: 0 },
+          ),
+    );
   }
-  return [...statusByPath].map(([path, status]) => ({ path, status }));
+  return [...statusByPath].map(([path, status]) => {
+    const stat = knownStats?.get(path) ?? statByPath.get(path) ?? null;
+    return stat === null || stat.additions + stat.deletions === 0
+      ? { path, status }
+      : { path, status, stat };
+  });
+}
+
+/** fork:diff-stats — "+12 −3", leaving out a side with no lines. */
+export function diffFileStatParts(
+  stat: DiffFileStat,
+): ReadonlyArray<{ readonly text: string; readonly kind: "addition" | "deletion" }> {
+  return [
+    ...(stat.additions > 0 ? [{ text: `+${stat.additions}`, kind: "addition" as const }] : []),
+    ...(stat.deletions > 0 ? [{ text: `\u2212${stat.deletions}`, kind: "deletion" as const }] : []),
+  ];
 }
 
 // Pierre cannot store a file and a directory at the same path. Give only those

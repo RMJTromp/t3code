@@ -1,3 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the worktree is a real folder on disk.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -160,6 +165,7 @@ const layerWithPolicy = (
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({}, policy)),
+    Layer.provide(NodeServices.layer),
     Layer.provide(options?.workspaceFolders ?? layerWorkspaceFoldersTest()),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -234,6 +240,37 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.equal(yield* modeFor(grokInstanceId, "auto"), "auto");
       assert.equal(yield* modeFor(grokInstanceId, "full-access"), "full-access");
       assert.equal(yield* modeFor(providerInstanceId, "auto-accept-edits"), "auto-accept-edits");
+    }),
+  );
+
+  it.effect("carries tracked folders only for a thread in the project's own checkout", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const resolve = (worktreePath: string | null) =>
+        policy.resolve({ thread: makeThread({ now, worktreePath }), modelSelection });
+
+      assert.deepEqual((yield* resolve(null)).workspace, trackedWorkspace);
+      assert.deepEqual((yield* resolve("/work")).workspace, {
+        folders: [],
+        extraRoots: [],
+        assignedWorktree: true,
+      });
+    }),
+  );
+
+  it.effect("keeps a worktree thread's notes in its own worktree", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const worktreePath = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "policy-oslo-"));
+
+      const resolved = yield* policy.resolve({
+        thread: makeThread({ now, worktreePath }),
+        modelSelection,
+      });
+      assert.equal(resolved.workspace?.notesDir, NodePath.join(worktreePath, ".context"));
+      assert.isTrue(NodeFS.statSync(NodePath.join(worktreePath, ".context")).isDirectory());
     }),
   );
 });

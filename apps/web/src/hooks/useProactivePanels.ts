@@ -2,7 +2,7 @@ import type { RunId, ScopedThreadRef, ThreadLinkedPullRequest } from "@t3tools/c
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useEffect, useRef } from "react";
-import { useDiffPanelStore } from "../diffPanelStore";
+import { forkOpenDiffDefaults } from "../fork/diff/diffDefaults"; // fork:diff-defaults
 import {
   selectActiveRightPanelSurface,
   pullRequestSurface,
@@ -265,7 +265,7 @@ export function useProactivePanels(input: {
     ) {
       return;
     }
-    useDiffPanelStore.getState().selectDefaultScope(threadRef);
+    forkOpenDiffDefaults(threadRef); // fork:diff-defaults
     onDiffPanelOpen?.();
   }, [
     activeLatestRun?.runId,

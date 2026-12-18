@@ -38,6 +38,7 @@ import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
+import { type ForkIssueCommandItem, ForkIssueIcon } from "../../fork/workspaces/hashMentionItems"; // fork:workspaces
 
 export type ComposerCommandItem =
   | {
@@ -79,6 +80,7 @@ export type ComposerCommandItem =
       label: string;
       description: string;
     }
+  | ForkIssueCommandItem // fork:workspaces
   | {
       id: string;
       type: "thread";
@@ -351,6 +353,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       {props.item.type === "thread" ? (
         <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
       ) : null}
+      {props.item.type === "issue" ? <ForkIssueIcon /> : null /* fork:workspaces */}
       {props.item.type === "environment" ? (
         <EnvironmentMachineIcon
           kind={props.item.machine}

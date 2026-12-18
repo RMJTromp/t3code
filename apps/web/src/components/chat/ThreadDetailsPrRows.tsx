@@ -13,6 +13,7 @@ import {
   threadPullRequestKeyOf,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useMessages } from "gt-react";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import type { ComponentProps, MouseEvent as ReactMouseEvent } from "react";
 
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -194,7 +195,7 @@ export function ThreadDetailsThreadPrRows({
     <ThreadDetailsPrRows
       threadRef={threadRef}
       projectId={thread?.projectId ?? null}
-      links={thread?.pullRequests ?? []}
+      links={thread ? listedPullRequestLinks(thread) : []} // fork:branch-pr
       currentLink={currentLink}
       onOpenLink={openPrLink}
       environmentId={threadRef.environmentId}

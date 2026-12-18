@@ -1,0 +1,79 @@
+/*
+ * Braille "working" glyph, like Conductor's. Ten discrete frames per second on one
+ * character; it pauses off screen, in hidden tabs, and under reduced motion
+ * through upstream's visible-animation variables.
+ */
+[data-fork-braille-spinner]::after {
+  content: "⠋";
+  animation: fork-braille 1s steps(1, end) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+}
+
+@keyframes fork-braille {
+  0% {
+    content: "⠋";
+  }
+  10% {
+    content: "⠙";
+  }
+  20% {
+    content: "⠹";
+  }
+  30% {
+    content: "⠸";
+  }
+  40% {
+    content: "⠼";
+  }
+  50% {
+    content: "⠴";
+  }
+  60% {
+    content: "⠦";
+  }
+  70% {
+    content: "⠧";
+  }
+  80% {
+    content: "⠇";
+  }
+  90% {
+    content: "⠏";
+  }
+}
+
+/*
+ * Terminal-running dot: the dot stays put while a crisp ring expands and fades,
+ * then rests. It grows by inset, not scale, so the border stays 1px. Stepped and
+ * paused off screen like the spinner above.
+ */
+[data-fork-terminal-dot] {
+  position: relative;
+}
+
+[data-fork-terminal-dot]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--destructive);
+  border-radius: 9999px;
+  opacity: 0;
+  animation: fork-terminal-ring 2.4s steps(28, end) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+
+  @media (prefers-reduced-motion: reduce), (forced-colors: active) {
+    animation: none;
+  }
+}
+
+@keyframes fork-terminal-ring {
+  0% {
+    inset: 0;
+    opacity: 0.5;
+  }
+  70%,
+  100% {
+    inset: -5px;
+    opacity: 0;
+  }
+}

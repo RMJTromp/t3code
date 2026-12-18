@@ -48,7 +48,7 @@ import type {
   ProviderSelectionTransitionPlan,
 } from "./selectionTransition.ts";
 
-/** The folders of a multi-folder thread besides `cwd`. Single-folder threads omit it. */
+/** The folders of a multi-folder thread besides `cwd`, and the roots any thread reaches outside it. */
 export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
   folders: Schema.Array(
     Schema.Struct({
@@ -59,6 +59,9 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
   ),
   /** Folder paths outside `cwd`. Adapters grant them as writable roots where the provider can. */
   extraRoots: Schema.Array(Schema.String),
+  // fork:agent-context
+  notesDir: Schema.optional(Schema.String),
+  assignedWorktree: Schema.optional(Schema.Boolean),
 });
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 

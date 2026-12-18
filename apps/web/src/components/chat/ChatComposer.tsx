@@ -142,6 +142,7 @@ import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
 import { useComposerMenuItems } from "./useComposerMenuItems";
+import { forkIssueReference } from "../../fork/workspaces/hashMentions"; // fork:workspaces
 import { useComposerMultilinePrompt } from "./useComposerMultilinePrompt";
 import {
   type QueuedAttachmentContextBinding,
@@ -1453,6 +1454,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     gitCwd,
     activeThreadId,
     pullRequestProjectId,
+    forkProjectId: activeProjectId, // fork:workspaces
     pullRequestRepository,
     threadPullRequests,
     sideChatAvailable: props.sideChatAvailable === true,
@@ -2480,6 +2482,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     const { snapshot, trigger } = resolveActiveComposerTrigger();
     if (!trigger) return;
+    // fork:workspaces
+    if (item.type === "issue") {
+      const { comment, replacement } = forkIssueReference(item);
+      const end = extendReplacementRangeForTrailingSpace(
+        snapshot.value,
+        trigger.rangeEnd,
+        replacement,
+      );
+      const expectedText = snapshot.value.slice(trigger.rangeStart, end);
+      if (applyPromptReplacement(trigger.rangeStart, end, replacement, { expectedText })) {
+        addComposerDraftReviewComment(composerDraftTarget, comment, { appendReference: false });
+        setComposerHighlightedItemId(null);
+      }
+      return;
+    }
     if (item.type === "path") {
       if (!isPathSuggestionCurrent(item.searchTarget, trigger, environmentId, gitCwd)) return;
       const replacement = `${serializeComposerFileLink(item.path)} `;

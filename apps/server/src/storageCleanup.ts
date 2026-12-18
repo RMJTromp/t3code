@@ -73,6 +73,7 @@ import {
 } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+import { forkWorkspaceOwnsPath } from "./fork/workspaces/WorkspaceOwnership.ts"; // fork:workspaces
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
@@ -1682,6 +1683,7 @@ const make = Effect.gen(function* () {
             key === worktreeKey ? Effect.succeed(false) : occupies(guardedPaths, key),
           ).pipe(Effect.map((nested) => nested.length));
         if (!exists) return;
+        if (yield* forkWorkspaceOwnsPath(worktreePath)) return keep("belongs to a workspace"); // fork:workspaces
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))

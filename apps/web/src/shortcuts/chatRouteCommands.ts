@@ -20,6 +20,7 @@ import {
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
+import { readProfileProjects } from "../fork/profiles/store"; // fork:profiles
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import {
   pickableProjectGroups,
@@ -95,7 +96,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       activeDraftThread,
       activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
-        readProjects(),
+        readProfileProjects(readProjects()), // fork:profiles
         useUiStateStore.getState().projectOrder,
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
@@ -108,7 +109,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
   const readProjectGroups = () =>
     buildSidebarProjectSnapshots(
       {
-        projects: readProjects(),
+        projects: readProfileProjects(readProjects()), // fork:profiles
         groupScratchProjects: true,
         settings: selectProjectGroupingSettings(getClientSettings()),
         primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),

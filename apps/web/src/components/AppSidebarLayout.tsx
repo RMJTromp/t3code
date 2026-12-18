@@ -43,6 +43,9 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
+import WorkspaceSidebar from "../fork/workspaces/WorkspaceSidebar"; // fork:workspaces
+import { ForkWorkspaceDialogHost } from "../fork/workspaces/WorkspaceDialogs"; // fork:workspaces
+import { forkWorkspaceSidebarEnabled } from "../fork/workspaces/registry"; // fork:workspaces
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
@@ -504,12 +507,18 @@ export function AppSidebarLayout({
               }}
               style={windowControlsInsetStyle}
             >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              {forkWorkspaceSidebarEnabled() ? ( // fork:workspaces
+                <WorkspaceSidebar /> // fork:workspaces
+              ) : (
+                <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              )}
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
           </>
         ) : null}
         {children}
+        {/* fork:workspaces */}
+        <ForkWorkspaceDialogHost />
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
         <SidebarControl showSidebar={showSidebar} />

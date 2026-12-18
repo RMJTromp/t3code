@@ -114,6 +114,7 @@ import {
   resolveThreadPrBadgeAction,
   type ThreadPrPresentation,
 } from "../../state/thread-pr-presentation";
+import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { useThreadPr } from "../../state/use-thread-pr";
 import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
@@ -1410,7 +1411,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       })
     : null;
   const livePr = useThreadPr(props.preview ? null : thread);
-  const pr = props.preview ? presentThreadLinkedPullRequests(thread.pullRequests, m) : livePr;
+  const pr = props.preview
+    ? presentThreadLinkedPullRequests(branchPullRequestLinks(thread), m) // fork:branch-pr
+    : livePr;
   const prBadgeLabel = pr ? resolveThreadPrBadgeAction(pr, m).accessibilityLabel : null;
   const handleOpenPullRequests = useCallback(() => {
     if (pr) onOpenThreadPullRequests(thread, pr);

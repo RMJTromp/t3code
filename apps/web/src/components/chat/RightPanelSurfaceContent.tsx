@@ -38,6 +38,7 @@ import {
   loadPullRequestDetailPanel,
   loadThreadPullRequestsPanel,
 } from "./rightPanelSurfacePreload";
+import { mainFileScopeOf, openDiffInMainView, useMainFile } from "../../fork/mainFile/store"; // fork:main-file
 
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
@@ -109,6 +110,9 @@ export function RightPanelSurfaceContent(props: {
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
+  // fork:main-file
+  const mainFileScope = mainFileScopeOf(threadRef);
+  const mainFile = useMainFile(mainFileScope);
   if (surface === null) return null;
   switch (surface.kind) {
     case "preview":
@@ -143,6 +147,15 @@ export function RightPanelSurfaceContent(props: {
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
             visible={visible}
+            {...(mainFileScope === null
+              ? {}
+              : {
+                  presentation: {
+                    kind: "list",
+                    selectedPath: mainFile?.kind === "diff" ? mainFile.relativePath : null,
+                    onOpenFile: (filePath) => openDiffInMainView(threadRef, filePath),
+                  },
+                })} // fork:main-file
           />
         </Suspense>
       );

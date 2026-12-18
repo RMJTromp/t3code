@@ -35,6 +35,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { autoLinks, shellCreatedLinks } from "../fork/branchAssociation.ts"; // fork:branch-pr
 import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -607,6 +608,7 @@ export const make = Effect.gen(function* () {
         !stacksEqual(link.stack, nextStack);
       // Persist siblings before terminal snapshots trigger settlement; settled threads get snapshots without new links.
       for (const layer of isUnsettled(thread) ? (fetchedStack?.stack?.layers ?? []) : []) {
+        if (!(yield* autoLinks(engine, thread.id))) break; // fork:branch-pr
         const layerKey = {
           host: normalizeThreadPullRequestKey(link).host,
           repository: link.repository,
@@ -908,7 +910,11 @@ export const make = Effect.gen(function* () {
     function* (threadId: ThreadId, item: CommandExecution) {
       if (isOrchestrationV2WorkActive(item.status)) return;
       yield* Effect.forEach(
-        changeRequestsCreatedBy(item.input, item.output ?? ""),
+        yield* shellCreatedLinks(
+          engine,
+          threadId,
+          changeRequestsCreatedBy(item.input, item.output ?? ""),
+        ), // fork:branch-pr
         (created) =>
           engine
             .dispatch({

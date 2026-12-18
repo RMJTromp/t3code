@@ -25,6 +25,7 @@ import {
   type ScopedThreadRef,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { msg, select } from "gt-i18n";
 import { useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -160,7 +161,7 @@ export function ThreadPullRequestsScreen() {
 
   const pullRequests = useReconciledThreadPullRequests(
     threadRef.environmentId,
-    thread?.pullRequests,
+    thread ? listedPullRequestLinks(thread) : undefined, // fork:branch-pr
   );
   const lines = openFirstPullRequestListLines(capabilities === undefined ? [] : pullRequests);
   const openCount = lines.filter((line) => isOpenLink(line.link)).length;

@@ -22,6 +22,7 @@ import {
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useLinkedThreadPullRequest } from "../ThreadStatusIndicators";
+import { relinksReplacedPullRequest } from "../../fork/branchPullRequest"; // fork:branch-pr
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** Relink replaced closed/merged requests to the newer open request on the same branch, moving its panel. */
@@ -44,6 +45,7 @@ export function useThreadLinkedPullRequest(input: {
   const persistedStatus = useLinkedThreadPullRequest(input.environmentId, persisted);
   const detected = gitStatus?.pr;
   const replacement: ThreadLinkedPullRequest | null =
+    !relinksReplacedPullRequest || // fork:branch-pr
     persisted === null ||
     (persistedStatus?.pr.state !== "merged" && persistedStatus?.pr.state !== "closed") ||
     gitStatus?.refName !== threadBranch ||

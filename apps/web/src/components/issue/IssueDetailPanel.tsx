@@ -82,7 +82,7 @@ import {
 } from "../pullRequest/pullRequestPresentation";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { IssueDetailGhost } from "./IssueDetailGhost";
-import { IssueThreadLinks } from "./IssueThreadLinks";
+import { IssueWorkspaceLinks as IssueThreadLinks } from "~/fork/inbox/WorkspaceLinks"; // fork:inbox
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";

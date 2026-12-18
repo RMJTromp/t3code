@@ -2,6 +2,7 @@ import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, useMessages } from "gt-react-native";
 import { Platform } from "react-native";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { branchPullRequestLinks, referencedPullRequest } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import {
   createContext,
   use,
@@ -68,9 +69,9 @@ export function HardwareKeyboardCommandProvider({
             {
               threadRef: activeThreadRef,
               title: activeThread?.title ?? "",
-              pullRequests: activeThread?.pullRequests,
+              pullRequests: activeThread ? branchPullRequestLinks(activeThread) : undefined, // fork:branch-pr
               linkedPullRequestUrl:
-                (activeThread?.linkedPullRequest ?? activeThread?.branchPullRequest)?.url ?? null,
+                (activeThread && referencedPullRequest(activeThread))?.url ?? null, // fork:branch-pr
             },
             messages,
           ),

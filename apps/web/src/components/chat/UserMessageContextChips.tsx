@@ -65,6 +65,7 @@ import {
 } from "./SkillInlineText";
 import { preloadChunk, trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import { TimelineRowCtx } from "./timelineRowContext";
+import { ForkIssueContextChip, forkIssueContextNumber } from "../../fork/workspaces/issueContext"; // fork:workspaces
 import { userMessageFileLabel } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -545,6 +546,17 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
       render: (record, context) => {
         if (record.kind !== "review-comment") {
           return <UnavailableUserMessageContextChip {...context} />;
+        }
+        // fork:workspaces
+        const forkIssueNumber = forkIssueContextNumber(record);
+        if (forkIssueNumber !== null) {
+          return (
+            <ForkIssueContextChip
+              record={record}
+              number={forkIssueNumber}
+              copyMarkdown={context.copyMarkdown}
+            />
+          );
         }
         const isPullRequest = isPullRequestSummaryContext(record);
         const isFileQuote = !isPullRequest && isFileQuoteReviewComment(record);

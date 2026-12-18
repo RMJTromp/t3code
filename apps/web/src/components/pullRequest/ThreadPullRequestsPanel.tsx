@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { listedPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { Atom } from "effect/reactivity";
 import type {
   PullRequestRef,
@@ -484,7 +485,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   const issues = thread?.issues ?? [];
   const projects = useProjects();
   // Derive lines before later hooks to preserve compiler caching and avoid LegendList renders.
-  const rawLinks = thread?.pullRequests ?? [];
+  const rawLinks = thread == null ? [] : listedPullRequestLinks(thread); // fork:branch-pr
   const links = visibleThreadPullRequests(rawLinks);
   const lines = pullRequestListLines(resolveThreadPullRequestChains(rawLinks));
   const lastSynced = latestSyncedAt(links);

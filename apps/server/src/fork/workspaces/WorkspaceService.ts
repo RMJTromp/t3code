@@ -155,10 +155,15 @@ const decodeIssues = Schema.decodeUnknownEffect(
 );
 const decodeIssue = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkspaceIssue));
 const GhPullRequestState = Schema.Struct({
+  number: Schema.optionalKey(Schema.Number),
+  url: Schema.optionalKey(Schema.String),
   state: Schema.String,
   isDraft: Schema.Boolean,
   mergedAt: Schema.NullOr(Schema.String),
   baseRefName: Schema.String,
+  closingIssuesReferences: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ number: Schema.Number })),
+  ),
 });
 type GhPullRequestState = typeof GhPullRequestState.Type;
 const decodeGhPullRequestState = Schema.decodeUnknownOption(
@@ -622,9 +627,25 @@ export const make = Effect.gen(function* () {
     const head = yield* readHead(workspace.worktreePath);
     if (head === null) return;
     if (head.branch === workspace.branch && head.detachedHead === workspace.detachedHead) return;
+    // A branch renamed in place keeps its issue; a checkout leaves the old branch behind.
+    const issueBranch = workspace.linkedIssueBranch;
+    const renamed =
+      issueBranch !== null &&
+      issueBranch === workspace.branch &&
+      head.branch !== null &&
+      !(yield* runGit(workspace.worktreePath, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/heads/${issueBranch}`,
+      ])).ok;
     yield* update(workspaceId, (current) => ({
       ...current,
-      workspace: { ...current.workspace, ...head },
+      workspace: {
+        ...current.workspace,
+        ...head,
+        ...(renamed ? { linkedIssueBranch: head.branch } : {}),
+      },
     }));
     yield* followCheckout(workspaceId);
   });
@@ -677,7 +698,7 @@ export const make = Effect.gen(function* () {
           isWorkspaceChat(workspace, shell),
       );
       if (!awaiting) return;
-      if ((shell.pullRequests?.length ?? 0) > 0 || shell.branchPullRequest) return;
+      if (shell.branchPullRequest) return;
       if (yield* branchIsPublished(shell.worktreePath, shell.branch)) return;
       yield* nameWorkspaceBranch({
         threadId,
@@ -1036,7 +1057,12 @@ export const make = Effect.gen(function* () {
     processRunner
       .run({
         command: "gh",
-        args: ["pr", "view", "--json", "state,isDraft,mergedAt,baseRefName"],
+        args: [
+          "pr",
+          "view",
+          "--json",
+          "number,url,state,isDraft,mergedAt,baseRefName,closingIssuesReferences",
+        ],
         cwd: workspace.worktreePath,
         timeout: "20 seconds",
       })
@@ -1067,7 +1093,48 @@ export const make = Effect.gen(function* () {
     }
     const pr = yield* pullRequestOf(workspace);
     pullRequestLookups.set(workspace.id, { at: now, pr });
+    yield* showPullRequest(workspace.id, pr);
     return pr;
+  });
+
+  const showPullRequest = Effect.fn("WorkspaceService.showPullRequest")(function* (
+    workspaceId: WorkspaceId,
+    pr: Option.Option<GhPullRequestState>,
+  ) {
+    const found = Option.getOrNull(pr);
+    const shown = {
+      pullRequest:
+        found?.number === undefined || found.url === undefined || found.number < 1
+          ? null
+          : {
+              number: found.number,
+              url: found.url,
+              state:
+                found.state === "OPEN"
+                  ? ("open" as const)
+                  : found.state === "MERGED"
+                    ? ("merged" as const)
+                    : ("closed" as const),
+              isDraft: found.isDraft,
+            },
+      closingIssueNumbers: (found?.closingIssuesReferences ?? []).flatMap(({ number }) =>
+        number >= 1 ? [number] : [],
+      ),
+    };
+    const current = records.get(workspaceId)?.workspace;
+    if (
+      current === undefined ||
+      (current.pullRequest?.number === shown.pullRequest?.number &&
+        current.pullRequest?.state === shown.pullRequest?.state &&
+        current.pullRequest?.isDraft === shown.pullRequest?.isDraft &&
+        current.closingIssueNumbers.join() === shown.closingIssueNumbers.join())
+    ) {
+      return;
+    }
+    yield* update(workspaceId, (record) => ({
+      ...record,
+      workspace: { ...record.workspace, ...shown },
+    }));
   });
 
   /** A branch whose pull request merged before the workspace existed is being reused. */
@@ -1487,6 +1554,10 @@ export const make = Effect.gen(function* () {
           baseRef,
           targetRef: record.workspace.targetRef ?? baseRef,
           branch,
+          linkedIssueBranch:
+            record.workspace.linkedIssueNumber === null
+              ? null
+              : (record.workspace.linkedIssueBranch ?? branch),
         },
       }));
       // A pull request's branch is known only now; the first chat started without one.
@@ -1674,8 +1745,11 @@ export const make = Effect.gen(function* () {
           behindRemoteBy: null,
           mergeAgentThreadId: null,
           linkedIssueNumber: linkedIssueNumber ?? null,
+          linkedIssueBranch: null,
           issueReturnedAt: null,
           linkedPullRequestNumber: null,
+          pullRequest: null,
+          closingIssueNumbers: [],
         };
         yield* put({ workspace, archivedThreadIds: [], log: "" });
         if (linkedIssueNumber !== undefined && Option.isSome(inbox)) {
@@ -2094,12 +2168,19 @@ export const make = Effect.gen(function* () {
 
   const linkItem: WorkspaceService["Service"]["linkItem"] = Effect.fn("WorkspaceService.linkItem")(
     function* ({ projectId, kind, number, workspaceId }) {
-      const field = kind === "issue" ? "linkedIssueNumber" : "linkedPullRequestNumber";
       const setLink = (id: WorkspaceId, value: number | null) =>
         update(id, (record) => ({
           ...record,
-          workspace: { ...record.workspace, [field]: value },
+          workspace:
+            kind === "issue"
+              ? {
+                  ...record.workspace,
+                  linkedIssueNumber: value,
+                  linkedIssueBranch: value === null ? null : record.workspace.branch,
+                }
+              : { ...record.workspace, linkedPullRequestNumber: value },
         }));
+      const field = kind === "issue" ? "linkedIssueNumber" : "linkedPullRequestNumber";
       let linked: Workspace | null = null;
       if (workspaceId !== null) {
         const { workspace } = yield* get(workspaceId);

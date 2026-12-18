@@ -20,6 +20,7 @@ import {
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 import { OrchestrationMessageContext } from "../composerContext.ts";
+import { PullRequestState } from "../pullRequest.ts";
 import { InboxCounts, InboxItemKind, InboxResult, InboxScope, InboxState } from "./inbox.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import { RuntimeMode } from "../providerPolicy.ts";
@@ -89,6 +90,15 @@ export type WorkspaceCheckout = typeof WorkspaceCheckout.Type;
 
 const DEFAULT_WORKSPACE_CHECKOUT: WorkspaceCheckout = { type: "new", startFromOrigin: true };
 
+/** The pull request whose head is the checked-out branch. */
+export const WorkspaceBranchPullRequest = Schema.Struct({
+  number: PositiveInt,
+  url: TrimmedNonEmptyString,
+  state: PullRequestState,
+  isDraft: Schema.Boolean,
+});
+export type WorkspaceBranchPullRequest = typeof WorkspaceBranchPullRequest.Type;
+
 export const Workspace = Schema.Struct({
   id: WorkspaceId,
   projectId: ProjectId,
@@ -141,6 +151,17 @@ export const Workspace = Schema.Struct({
   /** The GitHub issue this workspace was started for, or linked to later. */
   linkedIssueNumber: Schema.NullOr(PositiveInt).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** The branch that issue's work is on; null for records older than this field. */
+  linkedIssueBranch: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  pullRequest: Schema.NullOr(WorkspaceBranchPullRequest).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Issues the branch's pull request closes. */
+  closingIssueNumbers: Schema.Array(PositiveInt).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   /** When archiving sent the linked issue back to Todo; restoring clears it. */
   issueReturnedAt: Schema.NullOr(IsoDateTime).pipe(

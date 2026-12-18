@@ -452,6 +452,9 @@ const storedWorkspace = (
     linkedIssueNumber: null,
     issueReturnedAt: null,
     linkedPullRequestNumber: null,
+    linkedIssueBranch: null,
+    pullRequest: null,
+    closingIssueNumbers: [],
     detachedHead: null,
     targetRef: null,
     ...overrides,
@@ -1192,7 +1195,7 @@ describe("WorkspaceService", () => {
     const fixture = makeFixture();
     const record = (name: string, branch: string, checkout: Workspace["checkout"]) =>
       storedWorkspace(fixture, name, { branch, checkout });
-    const chat = (name: string, branch: string, pullRequests: ReadonlyArray<unknown> = []) =>
+    const chat = (name: string, branch: string, branchPullRequest: unknown = null) =>
       fixture.shells.set(`chat-${name}`, {
         archived: false,
         shell: {
@@ -1200,7 +1203,8 @@ describe("WorkspaceService", () => {
           projectId: fixture.projectId,
           worktreePath: NodePath.join(fixture.root, name),
           branch,
-          pullRequests,
+          pullRequests: [{ number: 9 }],
+          branchPullRequest,
           lineage: { parentThreadId: null, relationshipToParent: null },
         },
       });
@@ -1237,7 +1241,7 @@ describe("WorkspaceService", () => {
       chat("oslo", "fork/oslo");
       chat("lima", "feature/lima");
       chat("rome", "fork/rome");
-      chat("bern", "fork/bern", [{ number: 7 }]);
+      chat("bern", "fork/bern", { number: 7 });
       fixture.messages.push(
         { role: "user", text: "merge master into this branch", streaming: false },
         { role: "assistant", text: "Merged master.", streaming: false },
@@ -1294,7 +1298,7 @@ describe("WorkspaceService", () => {
       [
         "#!/bin/sh",
         'if [ "$(git symbolic-ref --quiet --short HEAD)" != fork/oslo ]; then exit 1; fi',
-        `echo '{"state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"parent"}'`,
+        `echo '{"number":30,"url":"https://github.com/o/r/pull/30","state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"parent","closingIssuesReferences":[{"number":12}]}'`,
       ].join("\n"),
       { mode: 0o755 },
     );
@@ -1322,10 +1326,12 @@ describe("WorkspaceService", () => {
 
       git(oslo, "checkout", "-b", "other");
       checkedOut("other");
-      yield* awaitWorkspace(
+      const other = yield* awaitWorkspace(
         service,
         (workspace) => workspace.branch === "other" && workspace.baseRef === "main",
       );
+      assert.isNull(other.pullRequest);
+      assert.deepEqual(other.closingIssueNumbers, []);
 
       git(oslo, "checkout", "--detach");
       checkedOut(null);
@@ -1334,10 +1340,12 @@ describe("WorkspaceService", () => {
 
       git(oslo, "checkout", "fork/oslo");
       checkedOut("fork/oslo");
-      yield* awaitWorkspace(
+      const back = yield* awaitWorkspace(
         service,
         (workspace) => workspace.branch === "fork/oslo" && workspace.baseRef === "parent",
       );
+      assert.deepInclude(back.pullRequest, { number: 30, state: "open" });
+      assert.deepEqual(back.closingIssueNumbers, [12]);
     }).pipe(
       Effect.ensuring(Effect.sync(restorePath)),
       Effect.scoped,

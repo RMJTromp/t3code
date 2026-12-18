@@ -5,8 +5,6 @@ import {
   type EnvironmentId,
   type OrchestrationV2AppThreadLineage,
   type ProjectId,
-  type RepositoryIdentity,
-  type ThreadLinkedPullRequest,
   type Workspace,
   type WorkspaceIssue,
   type WorkspaceLogEvent,
@@ -326,16 +324,20 @@ export function workspaceBranchLabel(
   return commit === null ? workspace.name : `detached @${commit.slice(0, 7)}`;
 }
 
-/** A hand-linked pull request, for the row's icon when none was found on the branch. */
-export function workspaceLinkedPullRequest(
-  workspace: Pick<Workspace, "projectId" | "linkedPullRequestNumber">,
-  identity: RepositoryIdentity | null | undefined,
-): ThreadLinkedPullRequest | null {
-  const number = workspace.linkedPullRequestNumber;
-  if (number === null || identity?.provider !== "github") return null;
-  const repository = `${identity.owner}/${identity.name}`;
-  const webUrl = identity.webUrl ?? `https://github.com/${repository}`;
-  return { projectId: workspace.projectId, repository, number, url: `${webUrl}/pull/${number}` };
+/** The issue it was started for while that branch is checked out, and those its pull request closes. */
+export function workspaceIssueNumbers(
+  workspace: Pick<
+    Workspace,
+    "branch" | "linkedIssueNumber" | "linkedIssueBranch" | "closingIssueNumbers"
+  >,
+): ReadonlyArray<number> {
+  const { linkedIssueNumber, linkedIssueBranch } = workspace;
+  const started =
+    linkedIssueNumber !== null &&
+    (linkedIssueBranch === null || linkedIssueBranch === workspace.branch)
+      ? [linkedIssueNumber]
+      : [];
+  return [...new Set([...started, ...workspace.closingIssueNumbers])];
 }
 
 /** "3h ago" → "3h", "just now" → "now", as upstream's sidebar shortens it. */

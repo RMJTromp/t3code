@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 
 import type { NewWorkspaceSeed } from "../workspaces/dialogStore";
+import { workspaceIssueNumbers } from "../workspaces/logic";
 
 export interface InboxListFilter {
   readonly kind: InboxItemKind;
@@ -105,13 +106,14 @@ export function pickUpRank(item: InboxItem): number {
   return rank === -1 ? 0 : rank;
 }
 
-/** The issue and pull request a workspace already carries, such as "Issue #12 · PR #30". */
+/** The issues and pull request of its checked-out branch, such as "Issue #12 · PR #30". */
 export function workspaceWorkLabel(workspace: Workspace): string | null {
   const pullRequest =
+    workspace.pullRequest?.number ??
     workspace.linkedPullRequestNumber ??
     (workspace.checkout.type === "pullRequest" ? workspace.checkout.number : null);
   const parts = [
-    ...(workspace.linkedIssueNumber === null ? [] : [`Issue #${workspace.linkedIssueNumber}`]),
+    ...workspaceIssueNumbers(workspace).map((number) => `Issue #${number}`),
     ...(pullRequest === null ? [] : [`PR #${pullRequest}`]),
   ];
   return parts.length === 0 ? null : parts.join(" · ");

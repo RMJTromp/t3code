@@ -23,6 +23,7 @@ import {
   threadsForWorkspace,
   unassignedProjectThreads,
   workspaceDraftSlot,
+  workspaceIssueNumbers,
 } from "./logic";
 
 const projectId = ProjectId.make("project-1");
@@ -52,6 +53,9 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     linkedIssueNumber: null,
     issueReturnedAt: null,
     linkedPullRequestNumber: null,
+    linkedIssueBranch: null,
+    pullRequest: null,
+    closingIssueNumbers: [],
     detachedHead: null,
     targetRef: null,
     ...overrides,
@@ -370,5 +374,20 @@ describe("matchHashReferences", () => {
 
   it("matches titles otherwise, newest first", () => {
     expect(matchHashReferences(items, "crash", 10).map((item) => item.number)).toEqual([12, 3]);
+  });
+});
+
+describe("workspaceIssueNumbers", () => {
+  it("shows the issue it was started for only while that branch is checked out", () => {
+    const started = workspace({
+      branch: "fork/fix-login",
+      linkedIssueNumber: 12,
+      linkedIssueBranch: "fork/fix-login",
+      closingIssueNumbers: [12, 14],
+    });
+    expect(workspaceIssueNumbers(started)).toEqual([12, 14]);
+    expect(
+      workspaceIssueNumbers({ ...started, branch: "someone-elses-pr", closingIssueNumbers: [3] }),
+    ).toEqual([3]);
   });
 });

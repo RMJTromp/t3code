@@ -62,7 +62,7 @@ function useUpdateFromBase() {
           title: `Rebased ${workspace.branch ?? workspace.name} onto ${parent}`,
           description:
             result.value.pushed === true
-              ? "Its pull request is updated."
+              ? "Pushed it to origin."
               : "It has unpushed commits, so it wasn't pushed.",
         });
         return;

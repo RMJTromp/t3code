@@ -797,7 +797,7 @@ export function BranchToolbarBranchSelector({
     branchStatus.refName === resolvedActiveBranch
       ? branchStatus.hasWorkingTreeChanges
         ? "uncommitted"
-        : branchStatus.aheadCount > 0
+        : (branchStatus.hasUpstream || branchStatus.hasPrimaryRemote) && branchStatus.aheadCount > 0
           ? "unpushed"
           : null
       : null;
@@ -1017,26 +1017,23 @@ export function BranchToolbarBranchSelector({
               )}
             />
             <ComposerContextLabel displayMode={displayMode}>
-              <MiddleTruncate
-                value={triggerLabel}
-                variant="cap-aligned"
-                className="w-full"
-                aria-hidden
-              />
-            </ComposerContextLabel>
-            {branchDirtyState ? (
-              <span
-                aria-hidden
-                className="-ms-0.5 shrink-0"
-                style={
-                  branchDirtyState === "uncommitted"
-                    ? { color: "color-mix(in srgb, currentColor, red 50%)" }
-                    : undefined
-                }
-              >
-                *
+              <span className="flex min-w-0 items-baseline">
+                <MiddleTruncate value={triggerLabel} variant="cap-aligned" aria-hidden />
+                {branchDirtyState ? (
+                  <span
+                    aria-hidden
+                    className="shrink-0 leading-none"
+                    style={
+                      branchDirtyState === "uncommitted"
+                        ? { color: "color-mix(in srgb, currentColor, red 50%)" }
+                        : undefined
+                    }
+                  >
+                    *
+                  </span>
+                ) : null}
               </span>
-            ) : null}
+            </ComposerContextLabel>
           </ComboboxTrigger>
         </span>
         {displayMode === "panel" ? (

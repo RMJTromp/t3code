@@ -150,15 +150,16 @@ A branch that is a layer of a [gh stack](https://github.com/github/gh-stack) nes
 builds on in the sidebar, bottom layer first. A parent layer with no workspace here shows as a dim row
 with its pull request's state, so the chain stays readable.
 
-A stack gh-stack tracks in this repository is never merged into. **↓** rebases it with `gh stack sync`,
-which updates every layer's pull request, or with a local `gh stack rebase` while some layer has
-commits that aren't pushed yet. The stack stays up to date by itself under the same rules as a single
-workspace, once per stack, and only when every unmerged layer has a workspace with a pull request that
-is ready for review, nothing is unpushed or was pushed by someone else, and no agent or command is
-running in a layer's worktree or where the trunk is checked out (`gh stack sync` fast-forwards it). A
-conflict goes to the merge chat of the bottom layer, where an agent finishes the rebase with
-`gh stack rebase --continue`. A layer whose remote was rewritten shows a warning instead of **↓** until
-you reconcile it.
+A layer of a stack gh-stack tracks in this repository is never merged into. It follows what was
+pushed to its parent: **↓** shows commits on `origin/<parent>` it lacks, and a click rebases only this
+branch onto `origin/<parent>`, replaying just its own commits. Your local copy of the parent, and any
+commits on it you haven't pushed, are never used or changed, and neither are other layers. Each layer
+updates the same way from its own workspace. The rebased branch is pushed with a force push that fails
+if anyone else pushed since, unless it has unpushed commits of its own. It stays up to date by itself
+under the same rules as a single workspace: its pull request is ready for review and its workspace is
+idle, clean and fully pushed. If the rebase conflicts, it is undone and an agent rebases in the
+workspace's merge chat. A branch whose remote was rewritten shows a warning instead of **↓** until you
+reconcile it.
 
 A stack that exists only on GitHub nests too and keeps the merge updates above. Hover its workspace
 and click the layers icon to track it with gh stack, so it is rebased from then on.

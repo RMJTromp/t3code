@@ -486,21 +486,27 @@ export function isWorkspaceScriptTerminalId(terminalId: string): boolean {
   );
 }
 
-/** What a merge agent is told when the target branch, or the branch's own remote, conflicts. */
+/** What an agent is told when rebasing a stack layer onto its parent's pushed tip conflicts. */
 export function workspaceStackRebasePrompt(options: {
+  readonly branch: string;
+  readonly parent: string;
+  /** The parent commit the branch was built on, so only the branch's own commits move. */
+  readonly oldBase?: string;
   readonly push: boolean;
   readonly autonomous: boolean;
 }): string {
+  const onto = `origin/${options.parent}`;
+  const oldBase = options.oldBase ?? `$(git merge-base --fork-point ${onto} HEAD)`;
   return [
-    "This branch is a layer of a gh stack, which is kept up to date by rebasing, never by merging.",
-    "Run `gh stack rebase`. When it stops on a conflict it names the worktree the conflict is in: resolve the conflicted files there so both sides' changes keep working, `git add` them, then run `gh stack rebase --continue`. Repeat until it finishes.",
+    `This branch is a layer of a gh stack built on \`${options.parent}\`. Rebase it onto what was pushed to \`${onto}\`, never onto the local \`${options.parent}\`, and don't touch \`${options.parent}\` itself.`,
+    `Run \`git fetch origin ${options.parent}\`, then \`git rebase --onto ${onto} ${oldBase}\`. Resolve each conflict so both sides' changes keep working, \`git add\` the files, and run \`git rebase --continue\` until it finishes.`,
     options.push
-      ? "Run the checks that cover the conflicted files, then run `gh stack push` so every pull request in the stack updates."
-      : "Run the checks that cover the conflicted files. Don't push: some branches in the stack have commits that aren't published yet.",
+      ? `Run the checks that cover the conflicted files, then push only this branch so its pull request updates: \`git push --force-with-lease origin ${options.branch}\`.`
+      : `Run the checks that cover the conflicted files. Don't push: \`${options.branch}\` has commits that aren't published yet.`,
     ...(options.autonomous
       ? [
           "You are working autonomously: nobody reads this chat or answers questions, so never ask the user anything or wait for a reply.",
-          "If a conflict can only be resolved by a product decision, resolving it risks losing either side's work, or it is in a worktree you cannot edit, do not guess: run `gh stack rebase --abort`, which restores every branch, and end with one short line naming what blocked the rebase.",
+          "If a conflict can only be resolved by a product decision, or resolving it risks losing either side's work, do not guess: run `git rebase --abort`, which restores the branch, and end with one short line naming what blocked the rebase.",
         ]
       : []),
   ].join("\n");

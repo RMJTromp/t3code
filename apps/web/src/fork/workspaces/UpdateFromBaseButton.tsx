@@ -55,14 +55,15 @@ function useUpdateFromBase() {
       return;
     }
     if (result.value.stacked === true) {
+      const parent = `origin/${baseRef}`;
       if (result.value.update === "updated") {
         toastManager.add({
           type: "success",
-          title: "Rebased the stack",
+          title: `Rebased ${workspace.branch ?? workspace.name} onto ${parent}`,
           description:
             result.value.pushed === true
-              ? "Every layer's pull request is updated."
-              : "Some layers have unpushed commits; run gh stack push when they're ready.",
+              ? "Its pull request is updated."
+              : "It has unpushed commits, so it wasn't pushed.",
         });
         return;
       }
@@ -70,22 +71,25 @@ function useUpdateFromBase() {
         await openThread(environmentId, result.value.agentThreadId);
         toastManager.add({
           type: "info",
-          title: "The stack has conflicts",
+          title: `${parent} conflicts with ${workspace.branch ?? workspace.name}`,
           description: "An agent is rebasing it in the background.",
         });
         return;
       }
       const opened = await newChat(environmentId, workspace);
       if (opened === null) return;
-      useComposerDraftStore
-        .getState()
-        .setPrompt(
-          opened.draftId,
-          workspaceStackRebasePrompt({ push: result.value.pushed === true, autonomous: false }),
-        );
+      useComposerDraftStore.getState().setPrompt(
+        opened.draftId,
+        workspaceStackRebasePrompt({
+          branch: workspace.branch ?? workspace.name,
+          parent: baseRef,
+          push: false,
+          autonomous: false,
+        }),
+      );
       toastManager.add({
         type: "info",
-        title: "The stack has conflicts",
+        title: `${parent} conflicts with ${workspace.branch ?? workspace.name}`,
         description: "Send the prompt in the new chat to have an agent rebase it.",
       });
       return;
@@ -150,16 +154,16 @@ function behindLabel(workspace: Workspace): string | null {
 
 function stackBehindLabel(workspace: Workspace): string | null {
   if (workspace.diverged) {
-    return `${workspace.branch} and its remote both have commits the other lacks. Reconcile them before the stack can be rebased.`;
+    return `${workspace.branch} and its remote both have commits the other lacks. Reconcile them before it can be rebased.`;
   }
   const base = workspace.behindBy ?? 0;
   const remote = workspace.behindRemoteBy ?? 0;
   if (base === 0 && remote === 0) return null;
   const parts = [
-    ...(base > 0 ? [`${commits(base)} new on ${workspace.baseRef}`] : []),
+    ...(base > 0 ? [`${commits(base)} new on origin/${workspace.baseRef}`] : []),
     ...(remote > 0 ? [`${commits(remote)} pushed to this branch by someone else`] : []),
   ];
-  return `${parts.join(", ")}. Click to rebase the stack with gh stack.`;
+  return `${parts.join(", ")}. Click to rebase onto origin/${workspace.baseRef}.`;
 }
 
 /** Shows how far the branch trails its own remote and origin's target branch; a click updates it. */

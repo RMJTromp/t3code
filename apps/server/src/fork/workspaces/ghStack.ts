@@ -6,13 +6,17 @@ import * as Schema from "effect/Schema";
 export interface LocalStack {
   readonly trunk: string;
   readonly branches: ReadonlyArray<string>;
+  /** The parent commit each branch was last rebased onto. */
+  readonly bases: ReadonlyMap<string, string>;
 }
 
 const StackFile = Schema.Struct({
   stacks: Schema.Array(
     Schema.Struct({
       trunk: Schema.Struct({ branch: Schema.String }),
-      branches: Schema.Array(Schema.Struct({ branch: Schema.String })),
+      branches: Schema.Array(
+        Schema.Struct({ branch: Schema.String, base: Schema.optionalKey(Schema.String) }),
+      ),
     }),
   ),
 });
@@ -25,6 +29,11 @@ export const localStacksOf = (text: string): ReadonlyArray<LocalStack> =>
       stacks.map((stack) => ({
         trunk: stack.trunk.branch,
         branches: stack.branches.map(({ branch }) => branch),
+        bases: new Map(
+          stack.branches.flatMap(({ branch, base }) =>
+            base === undefined ? [] : [[branch, base]],
+          ),
+        ),
       })),
   });
 

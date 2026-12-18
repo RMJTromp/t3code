@@ -1072,7 +1072,7 @@ export const make = Effect.gen(function* () {
   const updateFromBaseNow = (workspaceId: WorkspaceId) =>
     Effect.flatMap(get(workspaceId), ({ workspace }) =>
       workspace.stack?.tracked === "local"
-        ? updateStack(workspace)
+        ? updateLayer(workspace)
         : updateFromBase(workspaceId, { fresh: true }).pipe(
             Effect.map((result) => ({ ...result, stacked: false })),
           ),
@@ -1365,7 +1365,7 @@ export const make = Effect.gen(function* () {
   ) {
     const baseRef = workspace.baseRef;
     if (workspace.status !== "ready" || workspace.setupPending || baseRef === null) return;
-    if (workspace.stack?.tracked === "local") return;
+    if (workspace.diverged) return;
     const behindBy = yield* countBehind(workspace);
     const now = yield* Clock.currentTimeMillis;
     if (behindBy === null || behindBy === 0) {
@@ -1396,6 +1396,14 @@ export const make = Effect.gen(function* () {
     autoUpdatedTo.set(workspace.id, base.stdout);
     autoMergedAt.set(workspace.id, now);
     behindSince.delete(workspace.id);
+    if (workspace.stack?.tracked === "local") {
+      // A layer above, the parent or the trunk's checkout was busy; try again next sweep.
+      if ((yield* rebaseLayer(workspace, true)).outcome === "skipped") {
+        autoUpdatedTo.delete(workspace.id);
+        autoMergedAt.delete(workspace.id);
+      }
+      return;
+    }
     yield* updateFromBase(workspace.id, { fresh: false });
   });
 
@@ -1587,242 +1595,157 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  /** Where each branch is checked out, from git itself, so plain threads and the main folder count. */
-  const worktreesByBranch = Effect.fn("WorkspaceService.worktreesByBranch")(function* (
-    root: string,
-  ) {
-    const listed = yield* runGit(root, ["worktree", "list", "--porcelain"]);
-    const holders = new Map<string, string>();
-    let worktree: string | null = null;
-    for (const line of listed.stdout.split("\n")) {
-      if (line.startsWith("worktree ")) worktree = line.slice("worktree ".length);
-      if (line.startsWith("branch refs/heads/") && worktree !== null) {
-        holders.set(line.slice("branch refs/heads/".length), worktree);
-      }
-    }
-    return holders;
-  });
-
-  const pathIsBusy = Effect.fn("WorkspaceService.pathIsBusy")(function* (
-    projectId: ProjectId,
-    root: string,
-    cwd: string,
-  ) {
-    if (Array.from(busyTerminals.values()).some((busy) => samePath(busy, cwd))) return true;
-    const { threads: shells } = yield* threads.getShellSnapshot({ location: "active", projectId });
-    return shells.some(
-      (shell) => samePath(shell.worktreePath ?? root, cwd) && isBusyInBackground(shell),
-    );
-  });
+  type LayerRebase =
+    | { readonly outcome: "skipped" | "up-to-date" }
+    | {
+        readonly outcome: "updated" | "needs-agent";
+        readonly pushed: boolean;
+        readonly agentThreadId: ThreadId | null;
+      };
 
   /**
-   * Why gh-stack should not rewrite the stack now, if anything: a busy or dirty worktree holding a
-   * layer, or a busy one holding the trunk, which `gh stack sync` fast-forwards in place.
+   * Rebases a stack layer onto what was pushed to its parent, never the local parent, which it
+   * leaves alone like every other branch. Only the layer's own commits move: those after the
+   * parent commit it was built on. Pushes only the layer, and only when it has nothing unpushed.
+   * An automatic run skips instead of failing; a conflict is undone and handed to an agent.
    */
-  const stackPreflight = Effect.fn("WorkspaceService.stackPreflight")(function* (
-    projectId: ProjectId,
-    root: string,
-    stack: WorkspaceStack,
+  const rebaseLayer = Effect.fn("WorkspaceService.rebaseLayer")(function* (
+    workspace: Workspace,
+    automatic: boolean,
   ) {
-    const holders = yield* worktreesByBranch(root);
-    const active = stack.layers.filter((layer) => layer.pullRequest?.state !== "merged");
-    let unpushed = false;
-    let remoteAhead = false;
-    for (const { branch } of active) {
-      const cwd = holders.get(branch);
-      if (cwd !== undefined) {
-        if (yield* pathIsBusy(projectId, root, cwd)) {
-          return { blocker: `An agent or command is running on ${branch}.`, unpushed, remoteAhead };
-        }
+    const stack = workspace.stack;
+    const branch = workspace.branch;
+    const parent = stack === null || branch === null ? null : stackParent(stack, branch);
+    if (branch === null || parent === null) {
+      return yield* workspaceError("invalid-state", "This branch is no longer in its stack.");
+    }
+    const cwd = workspace.worktreePath;
+    const skip = (message: string) =>
+      automatic
+        ? Effect.succeed<LayerRebase>({ outcome: "skipped" })
+        : workspaceError("agents-running", message);
+    return yield* locked(
+      workspace.id,
+      Effect.gen(function* () {
+        const busy =
+          Array.from(busyTerminals.values()).some((path) => samePath(path, cwd)) ||
+          (yield* memberThreads(workspace)).some(isBusyInBackground);
+        if (busy) return yield* skip("Wait for the agents in this workspace to finish.");
         const status = yield* runGit(cwd, ["status", "--porcelain"]);
         if (!status.ok || status.stdout !== "") {
-          return { blocker: `${branch} has uncommitted changes.`, unpushed, remoteAhead };
+          return yield* skip("Commit or stash the uncommitted changes first.");
         }
-      }
-      const remote = `refs/remotes/origin/${branch}`;
-      const ahead = yield* countCommits(root, [`${remote}..refs/heads/${branch}`]);
-      const behind = yield* countCommits(root, [`refs/heads/${branch}..${remote}`]);
-      if (ahead === null || ahead > 0) unpushed = true;
-      if ((behind ?? 0) > 0) remoteAhead = true;
-    }
-    const trunkHolder = holders.get(stack.trunk);
-    if (trunkHolder !== undefined && (yield* pathIsBusy(projectId, root, trunkHolder))) {
-      return {
-        blocker: `An agent or command is running where ${stack.trunk} is checked out.`,
-        unpushed,
-        remoteAhead,
-      };
-    }
-    return { blocker: null, unpushed, remoteAhead };
-  });
-
-  // One gh-stack rewrite at a time across every stack, on top of each layer's own lock.
-  const stackLock = yield* Semaphore.make(1);
-  const withLayerLocks = <A, E>(layers: ReadonlyArray<Workspace>, effect: Effect.Effect<A, E>) =>
-    layers
-      .map(({ id }) => id)
-      .toSorted()
-      .reduceRight<Effect.Effect<A, E>>(
-        (inner, id) => locked(id, inner),
-        stackLock.withPermits(1)(effect),
-      );
-
-  /**
-   * `gh stack sync` when everything is published, else a local `gh stack rebase`. A conflict is
-   * undone and handed to an agent in the bottom layer's workspace.
-   */
-  const rebaseStack = Effect.fn("WorkspaceService.rebaseStack")(function* (
-    host: Workspace,
-    layers: ReadonlyArray<Workspace>,
-    push: boolean,
-  ) {
-    const output = yield* runGhStack(host.worktreePath, push ? ["sync"] : ["rebase"], "5 minutes");
-    if (output.code === 3 && !push) {
-      yield* runGhStack(host.worktreePath, ["rebase", "--abort"], "1 minute");
-    }
-    stackViews.clear();
-    for (const layer of layers) yield* refreshBehind(layer.id);
-    if (output.code === 0) {
-      appendLog(host.id, push ? "Synced the gh stack.\n" : "Rebased the gh stack locally.\n");
-      return { outcome: "updated" as const, agentThreadId: null };
-    }
-    if (output.code !== 3) {
-      const reason = output.stderr.trim().split("\n").at(-1) ?? "";
-      return yield* workspaceError(
-        "git-failed",
-        reason === "" ? "gh stack could not update the stack." : reason,
-      );
-    }
-    const agentThreadId = yield* memberThreads(host).pipe(
-      Effect.flatMap((members) =>
-        launchUpdateAgent(
-          host,
-          {
-            text: workspaceStackRebasePrompt({ push, autonomous: true }),
-            title: "Rebase the gh stack",
-          },
-          members,
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("workspace stack agent not started", {
-          workspaceId: host.id,
-          cause,
-        }).pipe(Effect.as(null)),
-      ),
-    );
-    return { outcome: "needs-agent" as const, agentThreadId };
-  });
-
-  const stackLayersOf = (stack: WorkspaceStack, projectId: ProjectId) => {
-    const live = snapshot().filter(
-      (workspace) => workspace.projectId === projectId && workspace.status === "ready",
-    );
-    return stack.layers
-      .filter((layer) => layer.pullRequest?.state !== "merged")
-      .map((layer) => live.find((workspace) => workspace.branch === layer.branch) ?? null);
-  };
-
-  const updateStack = Effect.fn("WorkspaceService.updateStack")(function* (workspace: Workspace) {
-    const stack = workspace.stack;
-    if (stack === null || workspace.status !== "ready") {
-      return yield* workspaceError("invalid-state", "Wait for the workspace to be ready.");
-    }
-    const root = (yield* loadProject(workspace.projectId)).workspaceRoot;
-    const layers = stackLayersOf(stack, workspace.projectId).filter(
-      (layer): layer is Workspace => layer !== null,
-    );
-    const host = layers[0] ?? workspace;
-    const result = yield* withLayerLocks(
-      layers.some(({ id }) => id === workspace.id) ? layers : [...layers, workspace],
-      Effect.gen(function* () {
-        const { blocker, unpushed } = yield* stackPreflight(workspace.projectId, root, stack);
-        if (blocker !== null) return yield* workspaceError("agents-running", blocker);
-        const diverged = layers.find((layer) => layer.diverged);
-        if (diverged !== undefined) {
-          return yield* workspaceError(
-            "invalid-state",
-            `${diverged.branch} and its remote both have commits the other lacks. Reconcile them first.`,
-          );
+        yield* fetchBase(workspace.projectId, parent).pipe(Effect.ignore);
+        yield* fetchOwnRemote(workspace).pipe(Effect.ignore);
+        const onto = `refs/remotes/origin/${parent}`;
+        const ontoSha = yield* runGit(cwd, ["rev-parse", "--verify", "--quiet", onto]);
+        if (!ontoSha.ok) return yield* skip(`origin/${parent} could not be read.`);
+        if ((yield* runGit(cwd, ["merge-base", "--is-ancestor", onto, "HEAD"])).ok) {
+          return { outcome: "up-to-date" } satisfies LayerRebase;
         }
-        return { ...(yield* rebaseStack(host, layers, !unpushed)), pushed: !unpushed };
-      }),
-    );
-    return {
-      workspace: (yield* get(workspace.id)).workspace,
-      outcome: result.outcome,
-      pushed: result.outcome === "updated" && result.pushed,
-      agentThreadId: result.agentThreadId,
-      mergeSource: null,
-      stacked: true,
-    };
-  }, asWorkspaceFailure("The stack could not be updated."));
-
-  const stackAttempts = new Map<string, string>();
-  const stackBehindSince = new Map<string, number>();
-  const stackSyncedAt = new Map<string, number>();
-  /**
-   * Keeps each tracked stack rebased with `gh stack sync`, once per stack. Every unmerged layer
-   * needs a workspace with a ready-for-review pull request, and nothing may be unpublished.
-   */
-  const autoUpdateStacks = Effect.gen(function* () {
-    const seen = new Set<string>();
-    for (const workspace of snapshot()) {
-      const stack = workspace.stack;
-      if (stack?.tracked !== "local" || workspace.status !== "ready") continue;
-      const key = `${workspace.projectId}\u0000${stackKey(stack)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const holders = stackLayersOf(stack, workspace.projectId);
-      if (holders.length === 0 || holders.some((layer) => layer === null)) continue;
-      const layers = holders as ReadonlyArray<Workspace>;
-      const now = yield* Clock.currentTimeMillis;
-      if (!layers.some((layer) => (layer.behindBy ?? 0) > 0)) {
-        stackBehindSince.delete(key);
-        continue;
-      }
-      const since = stackBehindSince.get(key) ?? now;
-      stackBehindSince.set(key, since);
-      const lastMergeAt = stackSyncedAt.get(key);
-      if (!autoMergeDue({ now, behindSince: since, lastMergeAt, timing: autoMergeTiming }))
-        continue;
-      const ready = layers.every(
-        (layer) =>
-          !layer.setupPending &&
-          !layer.diverged &&
-          (layer.behindRemoteBy ?? 0) === 0 &&
-          layer.pullRequest?.state === "open" &&
-          !layer.pullRequest.isDraft,
-      );
-      if (!ready) continue;
-      const root = (yield* loadProject(workspace.projectId)).workspaceRoot;
-      const trunk = yield* runGit(root, ["rev-parse", `refs/remotes/origin/${stack.trunk}`]);
-      const heads = yield* Effect.forEach(layers, (layer) =>
-        runGit(layer.worktreePath, ["rev-parse", "HEAD"]),
-      );
-      const attempt = [trunk.stdout, ...heads.map(({ stdout }) => stdout)].join();
-      if (stackAttempts.get(key) === attempt) continue;
-      yield* withLayerLocks(
-        layers,
-        Effect.gen(function* () {
-          const { blocker, unpushed, remoteAhead } = yield* stackPreflight(
-            workspace.projectId,
-            root,
-            stack,
-          );
-          if (blocker !== null || unpushed || remoteAhead) return;
-          stackAttempts.set(key, attempt);
-          stackSyncedAt.set(key, now);
-          stackBehindSince.delete(key);
-          yield* rebaseStack(layers[0]!, layers, true).pipe(
+        const own = yield* runGit(cwd, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/remotes/origin/${branch}`,
+        ]);
+        const ahead = own.ok ? yield* countCommits(cwd, [`${own.stdout}..HEAD`]) : null;
+        const behind = own.ok ? yield* countCommits(cwd, [`HEAD..${own.stdout}`]) : 0;
+        if ((behind ?? 1) > 0) {
+          return yield* skip(`origin/${branch} has commits this branch lacks; pull them first.`);
+        }
+        const push = own.ok && ahead === 0;
+        if (automatic && !push) return { outcome: "skipped" } satisfies LayerRebase;
+        const oldBase = yield* layerBaseOf(workspace, branch, parent, onto);
+        const rebased = yield* runGit(cwd, ["rebase", "--onto", onto, oldBase]);
+        if (!rebased.ok) {
+          yield* runGit(cwd, ["rebase", "--abort"]);
+          const text = workspaceStackRebasePrompt({
+            branch,
+            parent,
+            oldBase,
+            push,
+            autonomous: true,
+          });
+          const agentThreadId = yield* memberThreads(workspace).pipe(
+            Effect.flatMap((members) =>
+              launchUpdateAgent(
+                workspace,
+                { text, title: `Rebase onto origin/${parent}` },
+                members,
+              ),
+            ),
             Effect.catchCause((cause) =>
-              Effect.logWarning("workspace stack sync failed", { stack: key, cause }),
+              Effect.logWarning("workspace stack agent not started", {
+                workspaceId: workspace.id,
+                cause,
+              }).pipe(Effect.as(null)),
             ),
           );
-        }),
+          return { outcome: "needs-agent", pushed: false, agentThreadId } satisfies LayerRebase;
+        }
+        const pushed = push && (yield* pushBranch(workspace, { lease: own.stdout }));
+        if (push && !pushed) {
+          yield* Effect.logWarning("workspace rebased onto its parent layer but could not push", {
+            workspaceId: workspace.id,
+          });
+        }
+        stackViews.clear();
+        appendLog(workspace.id, `Rebased ${branch} onto origin/${parent}.\n`);
+        yield* refreshBehind(workspace.id);
+        return { outcome: "updated", pushed, agentThreadId: null } satisfies LayerRebase;
+      }),
+    );
+  });
+
+  /**
+   * The parent commit the layer was built on: the one gh-stack recorded, else where it forked
+   * from the parent's remote history, else their merge base.
+   */
+  const layerBaseOf = Effect.fn("WorkspaceService.layerBaseOf")(function* (
+    workspace: Workspace,
+    branch: string,
+    parent: string,
+    onto: string,
+  ) {
+    const cwd = workspace.worktreePath;
+    const stacks = yield* readLocalStacks(workspace.projectId, cwd);
+    const recorded = localStackOf(stacks, branch)?.bases.get(branch);
+    if (
+      recorded !== undefined &&
+      (yield* runGit(cwd, ["merge-base", "--is-ancestor", recorded, "HEAD"])).ok
+    ) {
+      return recorded;
+    }
+    for (const ref of [`refs/remotes/origin/${parent}`, `refs/heads/${parent}`]) {
+      const forked = yield* runGit(cwd, ["merge-base", "--fork-point", ref, "HEAD"]);
+      if (forked.ok && forked.stdout !== "") return forked.stdout;
+    }
+    const base = yield* runGit(cwd, ["merge-base", onto, "HEAD"]);
+    return base.ok ? base.stdout : onto;
+  });
+
+  const updateLayer = Effect.fn("WorkspaceService.updateLayer")(function* (workspace: Workspace) {
+    if (workspace.status !== "ready") {
+      return yield* workspaceError("invalid-state", "Wait for the workspace to be ready.");
+    }
+    if (workspace.diverged) {
+      return yield* workspaceError(
+        "invalid-state",
+        `${workspace.branch} and its remote both have commits the other lacks. Reconcile them first.`,
       );
     }
-  });
+    const result = yield* rebaseLayer(workspace, false);
+    return {
+      workspace: (yield* get(workspace.id)).workspace,
+      outcome: result.outcome === "skipped" ? ("up-to-date" as const) : result.outcome,
+      pushed: "pushed" in result && result.pushed,
+      agentThreadId: "agentThreadId" in result ? result.agentThreadId : null,
+      mergeSource:
+        workspace.baseRef === null ? null : { remote: "origin", branch: workspace.baseRef },
+      stacked: true,
+    };
+  }, asWorkspaceFailure("The branch could not be rebased onto its parent layer."));
 
   /** Has gh-stack import a stack that exists only on GitHub; this worktree keeps its branch. */
   const trackStack = Effect.fn("WorkspaceService.trackStack")(function* (workspaceId: WorkspaceId) {
@@ -1915,11 +1838,6 @@ export const make = Effect.gen(function* () {
             : Effect.void;
         },
         { discard: true },
-      );
-      yield* autoUpdateStacks.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("workspace stack update skipped", { cause }),
-        ),
       );
     },
   ).pipe(autoUpdateLock.withPermits(1));

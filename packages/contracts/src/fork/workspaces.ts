@@ -90,7 +90,6 @@ export type WorkspaceCheckout = typeof WorkspaceCheckout.Type;
 
 const DEFAULT_WORKSPACE_CHECKOUT: WorkspaceCheckout = { type: "new", startFromOrigin: true };
 
-/** The pull request whose head is the checked-out branch. */
 export const WorkspaceBranchPullRequest = Schema.Struct({
   number: PositiveInt,
   url: TrimmedNonEmptyString,
@@ -107,10 +106,6 @@ export const WorkspaceStackLayer = Schema.Struct({
 });
 export type WorkspaceStackLayer = typeof WorkspaceStackLayer.Type;
 
-/**
- * The gh stack the checked-out branch is a layer of. `local` stacks are tracked by gh-stack in
- * this repository and kept rebased; `github` stacks exist only on GitHub.
- */
 export const WorkspaceStack = Schema.Struct({
   tracked: Schema.Literals(["local", "github"]),
   number: Schema.NullOr(PositiveInt),
@@ -120,18 +115,20 @@ export const WorkspaceStack = Schema.Struct({
 });
 export type WorkspaceStack = typeof WorkspaceStack.Type;
 
+export const workspaceStackKey = (stack: {
+  readonly trunk: string;
+  readonly layers: ReadonlyArray<{ readonly branch: string }>;
+}): string => [stack.trunk, ...stack.layers.map(({ branch }) => branch)].join("\u0000");
+
 export const Workspace = Schema.Struct({
   id: WorkspaceId,
   projectId: ProjectId,
   name: TrimmedNonEmptyString,
   worktreePath: TrimmedNonEmptyString,
-  /** The branch checked out in the worktree, followed while it lives; null when detached. */
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  /** The commit a detached worktree is on. */
   detachedHead: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Follows the pull request's base, or `targetRef` when the branch has none. */
   baseRef: Schema.NullOr(TrimmedNonEmptyString),
   /** The target branch picked at creation. */
   targetRef: Schema.NullOr(TrimmedNonEmptyString).pipe(
@@ -180,12 +177,10 @@ export const Workspace = Schema.Struct({
   pullRequest: Schema.NullOr(WorkspaceBranchPullRequest).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Issues the branch's pull request closes. */
   closingIssueNumbers: Schema.Array(PositiveInt).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   stack: Schema.NullOr(WorkspaceStack).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
-  /** A stacked branch and its remote each have commits the other lacks. */
   diverged: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** When archiving sent the linked issue back to Todo; restoring clears it. */
   issueReturnedAt: Schema.NullOr(IsoDateTime).pipe(
@@ -320,7 +315,6 @@ export const WorkspaceCommand = Schema.Union([
   Schema.Struct({ type: Schema.Literal("linkItem"), ...WorkspaceLinkItemInput.fields }),
   /** Merges origin's latest `baseRef` into the branch. */
   Schema.Struct({ type: Schema.Literal("updateFromBase"), ...WorkspaceRefInput.fields }),
-  /** Has gh-stack track a stack that exists only on GitHub, so it can be kept rebased. */
   Schema.Struct({ type: Schema.Literal("trackStack"), ...WorkspaceRefInput.fields }),
   Schema.Struct({ type: Schema.Literal("setProjectScripts"), scripts: ProjectWorkspaceScripts }),
   // GitHub CLI reads ride the command RPC too, for the same reason; they change nothing.
@@ -368,7 +362,6 @@ export const WorkspaceCommandResult = Schema.Struct({
   agentThreadId: Schema.optional(ThreadId),
   /** What the `needs-agent` merge was bringing in. */
   mergeSource: Schema.optional(WorkspaceMergeSource),
-  /** The update rebased the branch's gh stack instead of merging. */
   stacked: Schema.optional(Schema.Boolean),
   issues: Schema.optional(Schema.Array(WorkspaceIssue)),
   pullRequests: Schema.optional(Schema.Array(WorkspacePullRequest)),
@@ -486,23 +479,23 @@ export function isWorkspaceScriptTerminalId(terminalId: string): boolean {
   );
 }
 
-/** What an agent is told when rebasing a stack layer onto its parent's pushed tip conflicts. */
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
 export function workspaceStackRebasePrompt(options: {
   readonly branch: string;
   readonly parent: string;
-  /** The parent commit the branch was built on, so only the branch's own commits move. */
   readonly oldBase?: string;
-  readonly push: boolean;
   readonly autonomous: boolean;
 }): string {
-  const onto = `origin/${options.parent}`;
-  const oldBase = options.oldBase ?? `$(git merge-base --fork-point ${onto} HEAD)`;
+  const onto = shellQuote(`origin/${options.parent}`);
+  const rebase =
+    options.oldBase === undefined
+      ? `Find the commit it was built on with \`git merge-base --fork-point ${onto} HEAD\`, then run \`git rebase --onto ${onto} <that commit>\`.`
+      : `Run \`git rebase --onto ${onto} ${shellQuote(options.oldBase)}\`.`;
   return [
-    `This branch is a layer of a gh stack built on \`${options.parent}\`. Rebase it onto what was pushed to \`${onto}\`, never onto the local \`${options.parent}\`, and don't touch \`${options.parent}\` itself.`,
-    `Run \`git fetch origin ${options.parent}\`, then \`git rebase --onto ${onto} ${oldBase}\`. Resolve each conflict so both sides' changes keep working, \`git add\` the files, and run \`git rebase --continue\` until it finishes.`,
-    options.push
-      ? `Run the checks that cover the conflicted files, then push only this branch so its pull request updates: \`git push --force-with-lease origin ${options.branch}\`.`
-      : `Run the checks that cover the conflicted files. Don't push: \`${options.branch}\` has commits that aren't published yet.`,
+    `This branch is a layer of a gh stack built on \`${options.parent}\`. Rebase it onto what was pushed to \`origin/${options.parent}\`, never onto the local \`${options.parent}\`, and don't touch \`${options.parent}\` itself.`,
+    `Run \`git fetch origin ${shellQuote(options.parent)}\`. ${rebase} Resolve each conflict so both sides' changes keep working, \`git add\` the files, and run \`git rebase --continue\` until it finishes.`,
+    `Run the checks that cover the conflicted files, then push only this branch: \`git push --force-with-lease origin ${shellQuote(`HEAD:${options.branch}`)}\`.`,
     ...(options.autonomous
       ? [
           "You are working autonomously: nobody reads this chat or answers questions, so never ask the user anything or wait for a reply.",

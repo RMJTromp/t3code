@@ -401,7 +401,6 @@ function ShelfToggle({
 
 const MAX_STACK_INDENT = 4;
 
-/** An elbow tying a stacked row to the layer above it; the first layer sits flush. */
 function StackIndent({ depth }: { depth: number }) {
   if (depth === 0) return null;
   return (
@@ -413,7 +412,6 @@ function StackIndent({ depth }: { depth: number }) {
   );
 }
 
-/** A parent layer that has no workspace here, so the chain still reads bottom to top. */
 function StackLayerRow({ layer, depth }: { layer: WorkspaceStackLayer; depth: number }) {
   const pr = layer.pullRequest;
   return (

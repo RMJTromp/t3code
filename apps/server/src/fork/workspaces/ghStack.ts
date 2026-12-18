@@ -2,11 +2,9 @@ import type { PullRequestState, WorkspaceStack, WorkspaceStackLayer } from "@t3t
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-/** A stack gh-stack tracks in `<git-common-dir>/gh-stack`, bottom layer first. */
 export interface LocalStack {
   readonly trunk: string;
   readonly branches: ReadonlyArray<string>;
-  /** The parent commit each branch was last rebased onto. */
   readonly bases: ReadonlyMap<string, string>;
 }
 
@@ -37,7 +35,6 @@ export const localStacksOf = (text: string): ReadonlyArray<LocalStack> =>
       })),
   });
 
-/** gh-stack refuses to guess when a branch is in two stacks, and so does this. */
 export const localStackOf = (
   stacks: ReadonlyArray<LocalStack>,
   branch: string,
@@ -58,10 +55,12 @@ const StackView = Schema.Struct({
 export type StackView = typeof StackView.Type;
 export const decodeStackView = Schema.decodeUnknownOption(Schema.fromJsonString(StackView));
 
+export const githubPullRequestState = (state: string | undefined): PullRequestState =>
+  state === "MERGED" ? "merged" : state === "OPEN" ? "open" : "closed";
+
 const viewState = (branch: StackView["branches"][number]): PullRequestState =>
   branch.isMerged || branch.pr?.state === "MERGED" ? "merged" : "open";
 
-/** Layers of a tracked stack; drafts are known only for branches with a workspace. */
 export const localStackLayers = (
   stack: LocalStack,
   view: StackView | null,
@@ -106,7 +105,6 @@ const GithubStacksAnswer = Schema.Struct({
 });
 const decodeGithubStacks = Schema.decodeUnknownOption(Schema.fromJsonString(GithubStacksAnswer));
 
-/** One query asks for the stack of each pull request, under the alias `pr<number>`. */
 export const githubStacksQuery = (
   repository: string,
   numbers: ReadonlyArray<number>,
@@ -119,9 +117,6 @@ export const githubStacksQuery = (
   );
   return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { ${fields.join(" ")} } }`;
 };
-
-const githubState = (state: string): PullRequestState =>
-  state === "MERGED" ? "merged" : state === "OPEN" ? "open" : "closed";
 
 export const githubStacksOf = (text: string): ReadonlyMap<number, WorkspaceStack> =>
   Option.match(decodeGithubStacks(text), {
@@ -141,7 +136,7 @@ export const githubStacksOf = (text: string): ReadonlyMap<number, WorkspaceStack
                   ? null
                   : {
                       number: pullRequest.number,
-                      state: githubState(pullRequest.state),
+                      state: githubPullRequestState(pullRequest.state),
                       isDraft: pullRequest.isDraft,
                     },
             }));
@@ -155,7 +150,6 @@ export const githubStacksOf = (text: string): ReadonlyMap<number, WorkspaceStack
       ),
   });
 
-/** The nearest layer below that has not merged, else the trunk. */
 export const stackParent = (stack: WorkspaceStack, branch: string): string | null => {
   const index = stack.layers.findIndex((layer) => layer.branch === branch);
   if (index < 0) return null;
@@ -166,24 +160,5 @@ export const stackParent = (stack: WorkspaceStack, branch: string): string | nul
   return stack.trunk;
 };
 
-export const stackKey = (stack: {
-  readonly trunk: string;
-  readonly layers: ReadonlyArray<{ readonly branch: string }>;
-}): string => [stack.trunk, ...stack.layers.map(({ branch }) => branch)].join("\u0000");
-
 export const sameStack = (left: WorkspaceStack | null, right: WorkspaceStack | null): boolean =>
-  left === right ||
-  (left !== null &&
-    right !== null &&
-    left.tracked === right.tracked &&
-    left.number === right.number &&
-    stackKey(left) === stackKey(right) &&
-    left.layers.every((layer, index) => {
-      const other = right.layers[index]?.pullRequest ?? null;
-      const mine = layer.pullRequest;
-      return (
-        mine?.number === other?.number &&
-        mine?.state === other?.state &&
-        mine?.isDraft === other?.isDraft
-      );
-    }));
+  JSON.stringify(left) === JSON.stringify(right);

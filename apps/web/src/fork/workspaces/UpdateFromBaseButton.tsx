@@ -17,6 +17,7 @@ import { toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { workspaceBranchLabel } from "./logic";
 import { forkWorkspaceEnvironment } from "./state";
 import { useOpenWorkspace } from "./useOpenWorkspace";
 
@@ -54,44 +55,9 @@ function useUpdateFromBase() {
       toastManager.add({ type: "info", title: `${workspace.name} is up to date` });
       return;
     }
-    if (result.value.stacked === true) {
-      const parent = `origin/${baseRef}`;
-      if (result.value.update === "updated") {
-        toastManager.add({
-          type: "success",
-          title: `Rebased ${workspace.branch ?? workspace.name} onto ${parent}`,
-          description:
-            result.value.pushed === true
-              ? "Pushed it to origin."
-              : "It has unpushed commits, so it wasn't pushed.",
-        });
-        return;
-      }
-      if (result.value.agentThreadId !== undefined) {
-        await openThread(environmentId, result.value.agentThreadId);
-        toastManager.add({
-          type: "info",
-          title: `${parent} conflicts with ${workspace.branch ?? workspace.name}`,
-          description: "An agent is rebasing it in the background.",
-        });
-        return;
-      }
-      const opened = await newChat(environmentId, workspace);
-      if (opened === null) return;
-      useComposerDraftStore.getState().setPrompt(
-        opened.draftId,
-        workspaceStackRebasePrompt({
-          branch: workspace.branch ?? workspace.name,
-          parent: baseRef,
-          push: false,
-          autonomous: false,
-        }),
-      );
-      toastManager.add({
-        type: "info",
-        title: `${parent} conflicts with ${workspace.branch ?? workspace.name}`,
-        description: "Send the prompt in the new chat to have an agent rebase it.",
-      });
+    const name = workspaceBranchLabel(workspace);
+    if (result.value.stacked === true && result.value.update === "updated") {
+      toastManager.add({ type: "success", title: `Rebased ${name} onto origin/${baseRef}` });
       return;
     }
     if (result.value.update === "updated") {
@@ -111,13 +77,14 @@ function useUpdateFromBase() {
     }
     const source = result.value.mergeSource ?? { remote: "origin", branch: baseRef };
     const sourceRef = `${source.remote}/${source.branch}`;
+    const verb = result.value.stacked === true ? "rebase" : "merge";
     const agentThreadId = result.value.agentThreadId;
     if (agentThreadId !== undefined) {
       await openThread(environmentId, agentThreadId);
       toastManager.add({
         type: "info",
-        title: `${sourceRef} conflicts with ${workspace.name}`,
-        description: "An agent is merging it in the background.",
+        title: `${sourceRef} conflicts with ${name}`,
+        description: `An agent is resolving the ${verb} in the background.`,
       });
       return;
     }
@@ -126,11 +93,16 @@ function useUpdateFromBase() {
     if (opened === null) return;
     useComposerDraftStore
       .getState()
-      .setPrompt(opened.draftId, workspaceMergePrompt(source, { push: false, autonomous: false }));
+      .setPrompt(
+        opened.draftId,
+        result.value.stacked === true
+          ? workspaceStackRebasePrompt({ branch: name, parent: source.branch, autonomous: false })
+          : workspaceMergePrompt(source, { push: false, autonomous: false }),
+      );
     toastManager.add({
       type: "info",
-      title: `${sourceRef} conflicts with ${workspace.name}`,
-      description: "Send the prompt in the new chat to have an agent merge it.",
+      title: `${sourceRef} conflicts with ${name}`,
+      description: `Send the prompt in the new chat to have an agent ${verb} it.`,
     });
   };
 }
@@ -139,7 +111,7 @@ const commits = (count: number) => `${count} ${count === 1 ? "commit" : "commits
 
 /** What the branch lacks from its own remote and from origin's target branch. */
 function behindLabel(workspace: Workspace): string | null {
-  if (workspace.stack?.tracked === "local") return stackBehindLabel(workspace);
+  if (workspace.stack !== null) return stackBehindLabel(workspace);
   const remote = workspace.behindRemoteBy ?? 0;
   const base = workspace.behindBy ?? 0;
   const parts = [
@@ -153,17 +125,13 @@ function behindLabel(workspace: Workspace): string | null {
 }
 
 function stackBehindLabel(workspace: Workspace): string | null {
-  if (workspace.diverged) {
-    return `${workspace.branch} and its remote both have commits the other lacks. Reconcile them before it can be rebased.`;
-  }
-  const base = workspace.behindBy ?? 0;
   const remote = workspace.behindRemoteBy ?? 0;
-  if (base === 0 && remote === 0) return null;
-  const parts = [
-    ...(base > 0 ? [`${commits(base)} new on origin/${workspace.baseRef}`] : []),
-    ...(remote > 0 ? [`${commits(remote)} pushed to this branch by someone else`] : []),
-  ];
-  return `${parts.join(", ")}. Click to rebase onto origin/${workspace.baseRef}.`;
+  const base = workspace.behindBy ?? 0;
+  if (workspace.diverged)
+    return `${workspace.branch} and its remote have both changed. Reconcile them first.`;
+  if (remote > 0) return `${commits(remote)} on its remote this branch lacks. Pull them first.`;
+  if (base === 0 || workspace.baseRef === null) return null;
+  return `${commits(base)} new on origin/${workspace.baseRef}. Click to rebase onto it.`;
 }
 
 /** Shows how far the branch trails its own remote and origin's target branch; a click updates it. */
@@ -210,7 +178,6 @@ export function UpdateFromBaseButton({
   );
 }
 
-/** Has gh-stack track a stack that exists only on GitHub, so updates rebase it like one made here. */
 export function TrackStackButton({
   environmentId,
   workspace,
@@ -221,7 +188,7 @@ export function TrackStackButton({
   const command = useAtomCommand(forkWorkspaceEnvironment.command, { reportFailure: false });
   const [tracking, setTracking] = useState(false);
   if (workspace.stack?.tracked !== "github" || workspace.status !== "ready") return null;
-  const label = "Track this stack with gh stack, so updates rebase it";
+  const label = "Track with gh stack";
   return (
     <Tooltip>
       <TooltipTrigger

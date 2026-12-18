@@ -106,7 +106,6 @@ export function pickUpRank(item: InboxItem): number {
   return rank === -1 ? 0 : rank;
 }
 
-/** The issues and pull request of its checked-out branch, such as "Issue #12 · PR #30". */
 export function workspaceWorkLabel(workspace: Workspace): string | null {
   const pullRequest =
     workspace.pullRequest?.number ??

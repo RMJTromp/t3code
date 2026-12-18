@@ -420,4 +420,9 @@ describe("workspaceListEntries", () => {
       rows.map((row) => (row.type === "workspace" ? row.workspace.name : row.layer.branch)),
     ).toEqual(["auth", "lima", "oslo"]);
   });
+
+  it("keeps a workspace that switched off its stack's branch until the stack is read again", () => {
+    const entries = workspaceListEntries([named("rome", "elsewhere"), named("lima", "api")]);
+    expect(entries.map((entry) => entry.type)).toEqual(["workspace", "stack"]);
+  });
 });

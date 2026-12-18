@@ -7,8 +7,8 @@ import {
   type ProjectId,
   type Workspace,
   type WorkspaceIssue,
-  type WorkspaceStack,
   type WorkspaceStackLayer,
+  workspaceStackKey,
   type WorkspaceLogEvent,
 } from "@t3tools/contracts";
 
@@ -316,7 +316,6 @@ export function workspaceLastActivity(
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
 
-/** The checked-out branch, else the detached commit, else the city name before a worktree exists. */
 export function workspaceBranchLabel(
   workspace: Pick<Workspace, "branch" | "detachedHead" | "name">,
 ): string {
@@ -326,17 +325,17 @@ export function workspaceBranchLabel(
   return commit === null ? workspace.name : `detached @${commit.slice(0, 7)}`;
 }
 
-/** The issue it was started for while that branch is checked out, and those its pull request closes. */
 export function workspaceIssueNumbers(
   workspace: Pick<
     Workspace,
-    "branch" | "linkedIssueNumber" | "linkedIssueBranch" | "closingIssueNumbers"
+    "branch" | "detachedHead" | "linkedIssueNumber" | "linkedIssueBranch" | "closingIssueNumbers"
   >,
 ): ReadonlyArray<number> {
   const { linkedIssueNumber, linkedIssueBranch } = workspace;
   const started =
     linkedIssueNumber !== null &&
-    (linkedIssueBranch === null || linkedIssueBranch === workspace.branch)
+    (linkedIssueBranch === null ||
+      linkedIssueBranch === (workspace.branch ?? workspace.detachedHead))
       ? [linkedIssueNumber]
       : [];
   return [...new Set([...started, ...workspace.closingIssueNumbers])];
@@ -354,14 +353,6 @@ export type WorkspaceListEntry =
       readonly rows: ReadonlyArray<WorkspaceStackRow>;
     };
 
-const stackKeyOf = (stack: WorkspaceStack) =>
-  [stack.trunk, ...stack.layers.map(({ branch }) => branch)].join("\u0000");
-
-/**
- * Workspaces in the order given, with a stack's layers gathered bottom to top where its most
- * recent one sits. A parent layer without a workspace keeps its place unless it merged, so the
- * chain stays readable; layers above the top workspace are left out.
- */
 export function workspaceListEntries(
   workspaces: ReadonlyArray<Workspace>,
 ): ReadonlyArray<WorkspaceListEntry> {
@@ -369,7 +360,7 @@ export function workspaceListEntries(
   const placed = new Set<string>();
   for (const workspace of workspaces) {
     const stack = workspace.stack;
-    const key = stack === null ? null : stackKeyOf(stack);
+    const key = stack === null ? null : workspaceStackKey(stack);
     const top =
       stack === null
         ? -1
@@ -378,10 +369,11 @@ export function workspaceListEntries(
               (member) =>
                 member.branch === branch &&
                 member.stack !== null &&
-                stackKeyOf(member.stack) === key,
+                workspaceStackKey(member.stack) === key,
             ),
           );
-    if (stack === null || key === null || top === -1) {
+    const listed = stack?.layers.some((layer) => layer.branch === workspace.branch) === true;
+    if (stack === null || key === null || top === -1 || !listed) {
       entries.push({ type: "workspace", workspace });
       continue;
     }
@@ -392,7 +384,7 @@ export function workspaceListEntries(
         (member) =>
           member.branch === layer.branch &&
           member.stack !== null &&
-          stackKeyOf(member.stack) === key,
+          workspaceStackKey(member.stack) === key,
       );
       if (holder !== undefined) return [{ type: "workspace", workspace: holder }];
       return layer.pullRequest?.state === "merged" ? [] : [{ type: "layer", layer }];

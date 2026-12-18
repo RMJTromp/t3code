@@ -33,6 +33,7 @@ import { FolderGit2Icon, TerminalIcon } from "lucide-react";
 import type { MessageResolver } from "../i18n/messages";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { useProject } from "../state/entities";
 import {
   isThreadPullRequestDismissed,
@@ -190,7 +191,11 @@ export function useThreadDisplayedPullRequest(
   environmentId: EnvironmentId,
   thread: Pick<
     EnvironmentThreadShell,
-    "projectId" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
+    | "branch" // fork:branch-pr
+    | "projectId"
+    | "pullRequests"
+    | "linkedPullRequest"
+    | "branchPullRequest"
   > | null,
   branchPr: ThreadPr = null,
   branchSourceControlProvider?: VcsStatusResult["sourceControlProvider"],
@@ -201,18 +206,18 @@ export function useThreadDisplayedPullRequest(
     environmentId,
     thread?.linkedPullRequest,
     true,
-    thread?.pullRequests,
+    thread === null ? undefined : branchPullRequestLinks(thread), // fork:branch-pr
     thread?.branchPullRequest,
     thread?.projectId,
   );
   const currentLink = supportsLinks
-    ? resolveThreadCurrentPullRequestLink(thread?.pullRequests ?? [])
+    ? resolveThreadCurrentPullRequestLink(thread === null ? [] : branchPullRequestLinks(thread)) // fork:branch-pr
     : null;
   const pr = linkedStatus?.pr ?? (currentLink === null ? branchPr : null);
   const badge = useSharedThreadPullRequestBadge(
     environmentId,
     thread?.projectId,
-    supportsLinks ? thread?.pullRequests : undefined,
+    supportsLinks && thread !== null ? branchPullRequestLinks(thread) : undefined, // fork:branch-pr
   );
   return {
     currentLink,
@@ -1271,7 +1276,7 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
     thread.environmentId,
     thread.linkedPullRequest,
     leaseLiveStatus,
-    thread.pullRequests,
+    branchPullRequestLinks(thread), // fork:branch-pr
     thread.branchPullRequest,
     thread.projectId,
   );
@@ -1313,7 +1318,7 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const pendingLink =
     pr === null && supportsMultiplePullRequests
-      ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
+      ? resolveThreadCurrentPullRequestLink(branchPullRequestLinks(thread)) // fork:branch-pr
       : null;
 
   return (
@@ -1453,7 +1458,7 @@ export function ThreadSearchPullRequestNumber({
     thread.environmentId,
     thread.linkedPullRequest,
     enabled && matched,
-    thread.pullRequests,
+    branchPullRequestLinks(thread), // fork:branch-pr
     thread.branchPullRequest,
     thread.projectId,
   );
@@ -1461,11 +1466,11 @@ export function ThreadSearchPullRequestNumber({
   const badge = useSharedThreadPullRequestBadge(
     thread.environmentId,
     thread.projectId,
-    matched && supportsMultiplePullRequests ? thread.pullRequests : undefined,
+    matched && supportsMultiplePullRequests ? branchPullRequestLinks(thread) : undefined, // fork:branch-pr
   );
   if (!matched) return null;
   const current = supportsMultiplePullRequests
-    ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
+    ? resolveThreadCurrentPullRequestLink(branchPullRequestLinks(thread)) // fork:branch-pr
     : null;
   const pr = linked?.pr ?? null;
   // Stored references already carry a number, so the badge shows before PR details load.

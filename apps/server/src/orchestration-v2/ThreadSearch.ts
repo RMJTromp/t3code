@@ -954,6 +954,7 @@ export const make = Effect.gen(function* () {
           projectTitle: row.projectTitle,
           environmentLabel: environmentLabel ?? null,
           pullRequests: threadSearchPullRequests({
+            branch: row.branch, // fork:branch-pr
             pullRequests: row.pullRequests ?? undefined,
             linkedPullRequest: row.linkedPullRequest,
             branchPullRequest: row.branchPullRequest,

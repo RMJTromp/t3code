@@ -78,8 +78,12 @@ you opened them. **+** starts another chat in the same worktree. Hover a tab and
 button at the right of the tabs reopens closed chats. Right-click a tab to mark it unread, rename
 it, close it, or close the others.
 
-Once a workspace's branch has a pull request, the branch icon beside it in the sidebar shows the
-pull request's state: green when open, gray as a draft, purple once merged, and red when closed.
+The sidebar names the branch checked out in the workspace, even one you switched to yourself, or
+`detached @abc1234` for a detached commit. Once that branch has a pull request, the branch icon
+shows the pull request's state: green when open, gray as a draft, purple once merged, and red when
+closed. A pull request an agent only opened, watched or merged from another branch never takes its
+place. A small issue icon lists the issues that pull request closes, and the issue the workspace was
+started for while its branch is checked out.
 
 While an agent works, its tab and the workspace in the sidebar show a small spinner. That includes
 setup before a first message, and subagents still running after the main agent's reply. When an
@@ -139,6 +143,25 @@ and leaves the branch as it was. Updating by hand opens the merge chat so you ca
 A merge that lands on top of an earlier target-branch merge replaces it, so the branch carries a
 single merge commit instead of one per update. An earlier merge that is already pushed is only
 replaced when the update pushes too, with a force push that fails if anyone else pushed since.
+
+### Stacked pull requests
+
+A branch that is a layer of a [gh stack](https://github.com/github/gh-stack) nests under the layer it
+builds on in the sidebar, bottom layer first. A parent layer with no workspace here shows as a dim row
+with its pull request's state, so the chain stays readable.
+
+A stack gh-stack tracks in this repository is never merged into. **↓** rebases it with `gh stack sync`,
+which updates every layer's pull request, or with a local `gh stack rebase` while some layer has
+commits that aren't pushed yet. The stack stays up to date by itself under the same rules as a single
+workspace, once per stack, and only when every unmerged layer has a workspace with a pull request that
+is ready for review, nothing is unpushed or was pushed by someone else, and no agent or command is
+running in a layer's worktree or where the trunk is checked out (`gh stack sync` fast-forwards it). A
+conflict goes to the merge chat of the bottom layer, where an agent finishes the rebase with
+`gh stack rebase --continue`. A layer whose remote was rewritten shows a warning instead of **↓** until
+you reconcile it.
+
+A stack that exists only on GitHub nests too and keeps the merge updates above. Hover its workspace
+and click the layers icon to track it with gh stack, so it is rebased from then on.
 
 Once the pull request merges, T3 Code settles the workspace's chats and archives the workspace,
 running its archive script, within about five minutes. It waits while an agent is still working,

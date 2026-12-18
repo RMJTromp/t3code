@@ -3,6 +3,9 @@ const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const quotedPath = (value: string) =>
   value.replaceAll(LINE_BREAKING, "?").replaceAll("<", "‹").replaceAll(">", "›");
 
+const BRANCH_PULL_REQUEST =
+  "- A thread's pull request is its checked-out branch's; T3 Code links it automatically. Don't link other pull requests; use watch_pull_request to wait on one.";
+
 export function buildAgentContextInstructions(input: {
   readonly cwd: string | null;
   readonly notesDir?: string | undefined;
@@ -21,5 +24,7 @@ export function buildAgentContextInstructions(input: {
         ]
       : [];
   if (notes.length === 0 && worktree.length === 0) return "";
-  return ["<agent_context>", ...notes, ...worktree, "</agent_context>"].join("\n");
+  return ["<agent_context>", ...notes, ...worktree, BRANCH_PULL_REQUEST, "</agent_context>"].join(
+    "\n",
+  );
 }

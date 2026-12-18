@@ -2885,6 +2885,7 @@ export default function ChatView(props: ChatViewProps) {
   const copyActiveThreadReferenceStable = useStableCallback(copyActiveThreadReference);
   const pullRequestPanelTarget = activeThread
     ? threadPullRequestPanelTarget({
+        branch: activeThread.branch, // fork:branch-pr
         projectId: activeThread.projectId,
         pullRequests: visiblePullRequests,
         linkedPullRequest: linkedThreadPullRequest,

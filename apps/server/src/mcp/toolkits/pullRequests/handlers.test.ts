@@ -1165,6 +1165,39 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    // fork:branch-pr
+    it.effect("links only a PR whose head is the thread's checked-out branch", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), branch: "tools" },
+          pullRequests: {
+            summary: (ref) =>
+              Effect.succeed(
+                makeSummary({
+                  state: "open",
+                  number: ref.number,
+                  headBranch: GitRefName.make(ref.number === 43 ? "tools" : "review/other"),
+                }),
+              ),
+          },
+        });
+        const url = (number: number) => `https://github.com/t3tools/t3code/pull/${number}`;
+
+        const reviewed = yield* harness.call("link_pull_request", { url: url(44) });
+        expect(reviewed).toMatchObject({ number: 44, alreadyLinked: false });
+        expect(reviewed.next).toMatch(/^Not linked/);
+        const batch = yield* harness.call("link_pull_requests", { urls: [url(45), url(43)] });
+        expect(batch.linked).toEqual([
+          { host: "github.com", repository: "t3tools/t3code", numbers: [43] },
+        ]);
+        expect(batch.next).toMatch(/^Not linked/);
+
+        expect(yield* Ref.get(harness.commands)).toEqual([
+          expect.objectContaining({ type: "thread.pull-request.link", number: 43 }),
+        ]);
+      }),
+    );
+
     it.effect("merges pinned to the head the agent checked", () =>
       Effect.gen(function* () {
         const actions: Array<PullRequestActionInput> = [];

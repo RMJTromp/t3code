@@ -1,6 +1,9 @@
 import type { ThreadLinkedPullRequest, ThreadPullRequestLink } from "@t3tools/contracts";
 
+import { searchedPullRequestLinks } from "./fork/branchAssociation.ts"; // fork:branch-pr
 import { parseUrl } from "./url.ts";
+
+export { branchPullRequestLinks, listedPullRequestLinks } from "./fork/branchAssociation.ts"; // fork:branch-pr
 
 /** Tombstones prevent sync from re-adding hidden members. */
 export function visibleThreadPullRequests(
@@ -28,6 +31,7 @@ const SEARCHED_PULL_REQUEST_TITLES = 3;
 
 /** Pull requests thread search matches by number, title, and reference. */
 export function threadSearchPullRequests(thread: {
+  readonly branch?: string | null | undefined; // fork:branch-pr
   readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null | undefined;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null | undefined;
@@ -44,7 +48,7 @@ export function threadSearchPullRequests(thread: {
   if (thread.pullRequests !== undefined && thread.pullRequests.length > 0) {
     // Every pull request matches by number and link, but only the newest few
     // by title: a triage thread linked to dozens would match almost any word.
-    const newestFirst = visibleThreadPullRequests(thread.pullRequests)
+    const newestFirst = visibleThreadPullRequests(searchedPullRequestLinks(thread)) // fork:branch-pr
       .map((link, index) => ({ link, index, updatedAt: threadPullRequestUpdatedAtMs(link) }))
       .sort((left, right) => right.updatedAt - left.updatedAt || left.index - right.index);
     // The synced link carries the title, so the same PR from the branch would only shadow it.
@@ -75,6 +79,7 @@ export function threadSearchPullRequests(thread: {
 }
 
 export function threadPullRequestSearchTerms(thread: {
+  readonly branch?: string | null | undefined; // fork:branch-pr
   readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null | undefined;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null | undefined;

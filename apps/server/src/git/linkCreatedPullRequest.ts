@@ -8,6 +8,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { createdOnThreadBranch } from "../fork/branchAssociation.ts"; // fork:branch-pr
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -80,6 +81,7 @@ export const linkCreatedPullRequest: <E>(input: {
       (yield* identities.resolve(input.cwd)) ?? project?.repositoryIdentity,
     );
     if (key === null) return;
+    if (!createdOnThreadBranch(thread.value, input.result.pr.headBranch, key)) return; // fork:branch-pr
     const commandId = yield* input.commandId;
     yield* engine
       .dispatch({

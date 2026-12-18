@@ -10,6 +10,7 @@ import {
   type ChangeRequestTerminology,
 } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
+import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 
 import {
   legacyThreadPullRequestKey,
@@ -351,13 +352,14 @@ export function presentThreadLinkedPullRequests(
 }
 
 export function resolveThreadPrSource(
-  thread: Pick<EnvironmentThreadShell, "pullRequests" | "linkedPullRequest" | "branchPullRequest">,
+  thread: Pick<EnvironmentThreadShell, "pullRequests" | "linkedPullRequest" | "branchPullRequest"> &
+    Partial<Pick<EnvironmentThreadShell, "branch">>, // fork:branch-pr
   /** False until the server config loads; the stored references serve until then. */
   supportsSnapshots: boolean,
   resolve: MessageResolver = mSource,
 ) {
   const linkedPresentation = supportsSnapshots
-    ? presentThreadLinkedPullRequests(thread.pullRequests, resolve)
+    ? presentThreadLinkedPullRequests(branchPullRequestLinks(thread), resolve) // fork:branch-pr
     : null;
   const pullRequestRef =
     linkedPresentation !== null

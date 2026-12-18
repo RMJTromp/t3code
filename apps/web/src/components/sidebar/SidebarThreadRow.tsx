@@ -12,6 +12,7 @@ import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
+import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 import { useDraggable } from "@dnd-kit/core";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -1079,7 +1080,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     thread.environmentId,
     thread.linkedPullRequest,
     leaseLiveStatus,
-    thread.pullRequests,
+    branchPullRequestLinks(thread), // fork:branch-pr
     thread.branchPullRequest,
     thread.projectId,
     props.multiplePullRequestsSupported,
@@ -1105,7 +1106,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const pr = linkedPullRequestStatus?.pr ?? null;
   const supportsMultiplePullRequests = props.multiplePullRequestsSupported;
   const currentLinkedPr = supportsMultiplePullRequests
-    ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
+    ? resolveThreadCurrentPullRequestLink(branchPullRequestLinks(thread)) // fork:branch-pr
     : null;
 
   const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
@@ -1424,7 +1425,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const prBadgeShape = useSharedThreadPullRequestBadge(
     thread.environmentId,
     thread.projectId,
-    supportsMultiplePullRequests ? thread.pullRequests : undefined,
+    supportsMultiplePullRequests ? branchPullRequestLinks(thread) : undefined, // fork:branch-pr
   );
   const openLinkedItems = () => {
     useRightPanelStore.getState().open(threadRef, "pull-requests");

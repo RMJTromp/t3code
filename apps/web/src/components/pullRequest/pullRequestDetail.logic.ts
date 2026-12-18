@@ -60,6 +60,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { inferReviewCommentFenceLanguage, type ReviewCommentContext } from "~/reviewCommentContext";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { branchPullRequestLinks } from "@t3tools/shared/threadPullRequests"; // fork:branch-pr
 
 export const PULL_REQUEST_MERGE_METHOD_LABELS: Record<PullRequestMergeMethod, string> = {
   merge: msg("Merge"),
@@ -233,12 +234,13 @@ export function pullRequestPanelContext(
 }
 
 export function threadPullRequestPanelTarget(thread: {
+  readonly branch?: string | null | undefined; // fork:branch-pr
   readonly projectId: string;
   readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null | undefined;
   readonly branchPullRequest?: ThreadLinkedPullRequest | null | undefined;
 }) {
-  const current = resolveThreadCurrentPullRequestLink(thread.pullRequests ?? []);
+  const current = resolveThreadCurrentPullRequestLink(branchPullRequestLinks(thread)); // fork:branch-pr
   if (current !== null) {
     return {
       projectId: thread.projectId,

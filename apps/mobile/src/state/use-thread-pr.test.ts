@@ -56,6 +56,33 @@ describe("resolveThreadPrSource compatibility", () => {
     ).toMatchObject({ linkedPresentation: { number: 3 }, pullRequestRef: null });
   });
 
+  // fork:branch-pr
+  it("badges only the pull request of the checked-out branch", () => {
+    const agentLinked = linkedPr(3, { source: "agent" });
+    expect(
+      resolveThreadPrSource(
+        {
+          branch: "change-2",
+          pullRequests: [agentLinked, linkedPr(2)],
+          linkedPullRequest: null,
+          branchPullRequest: branchRef,
+        },
+        true,
+      ),
+    ).toMatchObject({ linkedPresentation: { number: 2, others: 0 }, pullRequestRef: null });
+    expect(
+      resolveThreadPrSource(
+        {
+          branch: "change-2",
+          pullRequests: [agentLinked],
+          linkedPullRequest: null,
+          branchPullRequest: branchRef,
+        },
+        true,
+      ),
+    ).toEqual({ linkedPresentation: null, pullRequestRef: branchRef });
+  });
+
   it("does not revive a removed modern link from the compatibility reference", () => {
     expect(
       resolveThreadPrSource(

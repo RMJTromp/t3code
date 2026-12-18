@@ -789,6 +789,19 @@ export function BranchToolbarBranchSelector({
     messages,
   );
 
+  const branchStatus = branchStatusQuery.data;
+  const branchDirtyState =
+    branchStatus?.isRepo &&
+    resolvedActiveBranch !== null &&
+    triggerLabel === resolvedActiveBranch &&
+    branchStatus.refName === resolvedActiveBranch
+      ? branchStatus.hasWorkingTreeChanges
+        ? "uncommitted"
+        : branchStatus.aheadCount > 0
+          ? "unpushed"
+          : null
+      : null;
+
   const branchPrBranch = resolveBranchToolbarPrBranch({
     activeThreadBranch,
     resolvedActiveBranch,
@@ -1011,6 +1024,19 @@ export function BranchToolbarBranchSelector({
                 aria-hidden
               />
             </ComposerContextLabel>
+            {branchDirtyState ? (
+              <span
+                aria-hidden
+                className="-ms-0.5 shrink-0"
+                style={
+                  branchDirtyState === "uncommitted"
+                    ? { color: "color-mix(in srgb, currentColor, red 50%)" }
+                    : undefined
+                }
+              >
+                *
+              </span>
+            ) : null}
           </ComboboxTrigger>
         </span>
         {displayMode === "panel" ? (

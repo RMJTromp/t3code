@@ -94,9 +94,18 @@ export const Workspace = Schema.Struct({
   projectId: ProjectId,
   name: TrimmedNonEmptyString,
   worktreePath: TrimmedNonEmptyString,
-  /** Read from the worktree when archiving; the user may rename or switch it. */
+  /** The branch checked out in the worktree, followed while it lives; null when detached. */
   branch: Schema.NullOr(TrimmedNonEmptyString),
+  /** The commit a detached worktree is on. */
+  detachedHead: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Follows the pull request's base, or `targetRef` when the branch has none. */
   baseRef: Schema.NullOr(TrimmedNonEmptyString),
+  /** The target branch picked at creation. */
+  targetRef: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   status: WorkspaceStatus,
   pendingOperation: Schema.NullOr(WorkspacePendingOperation),
   error: Schema.NullOr(Schema.String),

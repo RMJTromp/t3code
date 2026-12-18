@@ -587,23 +587,65 @@ export const make = Effect.gen(function* () {
     thread.projectId === workspace.projectId &&
     samePath(thread.worktreePath, workspace.worktreePath);
 
-  /** Naming moves every chat off the city branch; the workspace follows. */
-  const followBranchRename = Effect.fn("WorkspaceService.followBranchRename")(function* (thread: {
+  /** A chat saw its checkout change: a rename, a switch, or a detached HEAD. */
+  const followBranchChange = Effect.fn("WorkspaceService.followBranchChange")(function* (thread: {
     readonly projectId: ProjectId;
     readonly worktreePath: string | null;
     readonly branch: string | null;
     readonly lineage: { readonly relationshipToParent: string | null };
   }) {
-    const { branch } = thread;
-    if (branch === null) return;
     for (const { workspace } of Array.from(records.values())) {
-      if (workspace.status === "archived" || workspace.branch === branch) continue;
-      if (awaitingBranchName(workspace) === null || !isWorkspaceChat(workspace, thread)) continue;
-      yield* update(workspace.id, (record) => ({
-        ...record,
-        workspace: { ...record.workspace, branch },
+      if (workspace.status !== "ready" || workspace.branch === thread.branch) continue;
+      if (!isWorkspaceChat(workspace, thread)) continue;
+      yield* refreshHead(workspace.id);
+    }
+  });
+
+  /** Null while a rebase moves HEAD around, so the branch it rebases is not mistaken for gone. */
+  const readHead = Effect.fn("WorkspaceService.readHead")(function* (cwd: string) {
+    const branch = yield* runGit(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if (branch.ok && branch.stdout !== "") return { branch: branch.stdout, detachedHead: null };
+    for (const state of ["rebase-merge", "rebase-apply"]) {
+      const gitPath = yield* runGit(cwd, ["rev-parse", "--git-path", state]);
+      if (gitPath.ok && (yield* exists(path.resolve(cwd, gitPath.stdout)))) return null;
+    }
+    const sha = yield* runGit(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    return sha.ok ? { branch: null, detachedHead: sha.stdout } : null;
+  });
+
+  const refreshHead = Effect.fn("WorkspaceService.refreshHead")(function* (
+    workspaceId: WorkspaceId,
+  ) {
+    const record = records.get(workspaceId);
+    if (record === undefined || record.workspace.status !== "ready") return;
+    const { workspace } = record;
+    const head = yield* readHead(workspace.worktreePath);
+    if (head === null) return;
+    if (head.branch === workspace.branch && head.detachedHead === workspace.detachedHead) return;
+    yield* update(workspaceId, (current) => ({
+      ...current,
+      workspace: { ...current.workspace, ...head },
+    }));
+    yield* followCheckout(workspaceId);
+  });
+
+  /** Another branch has its own pull request and target, so both are read again at once. */
+  const followCheckout = Effect.fn("WorkspaceService.followCheckout")(function* (
+    workspaceId: WorkspaceId,
+  ) {
+    pullRequestLookups.delete(workspaceId);
+    behindSince.delete(workspaceId);
+    const { workspace } = yield* get(workspaceId);
+    const pr = yield* recentPullRequestOf(workspace, { fresh: true });
+    const followed = yield* followPullRequestBase(workspace, pr);
+    if (!isOpen(pr) && followed.targetRef !== null && followed.baseRef !== followed.targetRef) {
+      const targetRef = followed.targetRef;
+      yield* update(workspaceId, (current) => ({
+        ...current,
+        workspace: { ...current.workspace, baseRef: targetRef },
       }));
     }
+    yield* refreshBehind(workspaceId);
   });
 
   /** A pushed branch, or one with a pull request, keeps its name: a rename would orphan both. */
@@ -759,9 +801,12 @@ export const make = Effect.gen(function* () {
         discard: true,
       });
     }
-    yield* Effect.forEach(live, (workspace) => refreshBehind(workspace.id).pipe(Effect.ignore), {
-      discard: true,
-    });
+    yield* Effect.forEach(
+      live,
+      (workspace) =>
+        refreshHead(workspace.id).pipe(Effect.andThen(refreshBehind(workspace.id)), Effect.ignore),
+      { discard: true },
+    );
     yield* autoUpdateFromBase;
   });
 
@@ -1437,7 +1482,12 @@ export const make = Effect.gen(function* () {
       }
       yield* update(workspaceId, (record) => ({
         ...record,
-        workspace: { ...record.workspace, baseRef, branch },
+        workspace: {
+          ...record.workspace,
+          baseRef,
+          targetRef: record.workspace.targetRef ?? baseRef,
+          branch,
+        },
       }));
       // A pull request's branch is known only now; the first chat started without one.
       const firstChat = workspace.setupTerminal?.threadId;
@@ -1598,7 +1648,9 @@ export const make = Effect.gen(function* () {
               : checkout?.type === "pullRequest"
                 ? null
                 : branchFor(name),
+          detachedHead: null,
           baseRef: baseRef ?? null,
+          targetRef: baseRef ?? null,
           status: "creating",
           pendingOperation: "create",
           error: null,
@@ -1824,25 +1876,12 @@ export const make = Effect.gen(function* () {
             });
           }
         }
-        // The branch may have been renamed or switched since creation.
-        const head = folderExists
-          ? yield* runGit(workspace.worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"])
-          : { ok: false, stdout: "" };
-        const sha =
-          head.ok && head.stdout === "HEAD"
-            ? yield* runGit(workspace.worktreePath, ["rev-parse", "HEAD"])
-            : null;
-        const branch = head.ok
-          ? head.stdout === "HEAD"
-            ? sha?.ok
-              ? sha.stdout
-              : workspace.branch
-            : head.stdout
-          : workspace.branch;
+        // The branch may have been renamed or switched since the last sweep.
+        const head = folderExists ? yield* readHead(workspace.worktreePath) : null;
         return yield* setStatus(input.workspaceId, "archiving", {
           pendingOperation: "archive",
           error: null,
-          branch,
+          ...head,
         });
       }),
     ).pipe(
@@ -1860,7 +1899,7 @@ export const make = Effect.gen(function* () {
     const project = yield* loadProject(workspace.projectId);
     // Upstream may have recreated the folder when a chat was resumed directly.
     if (!(yield* exists(workspace.worktreePath))) {
-      const ref = workspace.branch ?? workspace.name;
+      const ref = workspace.branch ?? workspace.detachedHead ?? workspace.name;
       appendLog(workspaceId, `Restoring ${workspace.worktreePath} from ${ref}…\n`);
       yield* git
         .createWorktree({
@@ -2249,7 +2288,7 @@ export const make = Effect.gen(function* () {
   yield* threads.streamDomainEvents.pipe(
     Stream.runForEach((event) => {
       if (event.type === "thread.metadata-updated") {
-        return followBranchRename(event.payload).pipe(
+        return followBranchChange(event.payload).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("workspace branch tracking skipped", {
               threadId: event.threadId,

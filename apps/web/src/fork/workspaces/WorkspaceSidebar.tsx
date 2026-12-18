@@ -52,6 +52,7 @@ import {
   threadsForWorkspace,
   unassignedProjectThreads,
   threadLastTurnAt,
+  workspaceBranchLabel,
   workspaceLastActivity,
   workspaceLinkedPullRequest,
 } from "./logic";
@@ -460,7 +461,7 @@ function WorkspaceRow({
           )}
           onClick={() => void open(environmentId, workspace)}
         >
-          {workspace.branch ?? workspace.name}
+          {workspaceBranchLabel(workspace)}
         </button>
         {unread ? (
           <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />

@@ -25,6 +25,7 @@ import {
 import {
   compactRelativeTime,
   threadsForWorkspace,
+  workspaceBranchLabel,
   workspaceLastActivity,
 } from "../workspaces/logic";
 import { forkWorkspaceEnvironment, useEnvironmentWorkspaces } from "../workspaces/state";
@@ -33,8 +34,6 @@ import { isLinkedByHand, newWorkspaceSeedFor, workspaceForItem, workspaceWorkLab
 
 const NEW_WORKSPACE = "new-workspace";
 const UNLINK = "unlink";
-
-const workspaceLabel = (workspace: Workspace) => workspace.branch ?? workspace.name;
 
 function chatCountLabel(count: number): string {
   if (count === 0) return "No chats yet";
@@ -66,7 +65,9 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
       };
     })
     .filter(({ workspace, work }) =>
-      `${workspaceLabel(workspace)} ${workspace.name} ${work ?? ""}`.toLowerCase().includes(needle),
+      `${workspaceBranchLabel(workspace)} ${workspace.name} ${work ?? ""}`
+        .toLowerCase()
+        .includes(needle),
     )
     .toSorted((left, right) => right.lastActivity.localeCompare(left.lastActivity));
 
@@ -108,7 +109,7 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
       title:
         workspace === null
           ? `Unlinked #${item.number}`
-          : `Linked #${item.number} to ${workspaceLabel(workspace)}`,
+          : `Linked #${item.number} to ${workspaceBranchLabel(workspace)}`,
       ...(notes.length === 0 ? {} : { description: notes.join(" ") }),
       ...(workspace === null && current !== null && current.status !== "archived"
         ? { actionProps: { children: "Undo", onClick: () => void link(current) } }
@@ -145,7 +146,7 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
                 >
                   <PickerRowContent
                     icon={<LayersIcon aria-hidden className="size-4 shrink-0" />}
-                    title={<span className="truncate">{workspaceLabel(workspace)}</span>}
+                    title={<span className="truncate">{workspaceBranchLabel(workspace)}</span>}
                     description={
                       <span className="truncate text-xs text-muted-foreground">
                         {[work, chatCountLabel(chats)].filter((part) => part !== null).join(" · ")}
@@ -195,7 +196,9 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
               <CommandItem value={UNLINK} disabled={pending} onClick={() => void link(null)}>
                 <PickerRowContent
                   icon={<Link2OffIcon aria-hidden className="size-4 shrink-0" />}
-                  title={<span className="truncate">Unlink from {workspaceLabel(current)}</span>}
+                  title={
+                    <span className="truncate">Unlink from {workspaceBranchLabel(current)}</span>
+                  }
                 />
               </CommandItem>
             ) : null}

@@ -18,6 +18,7 @@ import { toastManager } from "../../components/ui/toast";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openNewWorkspaceDialog, openWorkspaceLinkDialog } from "../workspaces/dialogStore";
+import { workspaceBranchLabel } from "../workspaces/logic";
 import { forkWorkspaceEnvironment } from "../workspaces/state";
 import { useOpenWorkspace } from "../workspaces/useOpenWorkspace";
 import {
@@ -103,7 +104,7 @@ export function InboxWorkspaceBar({
               {archived ? "Archived workspace" : "Workspace"}
             </span>
             <code className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-2xs">
-              {workspace.branch ?? workspace.name}
+              {workspaceBranchLabel(workspace)}
             </code>
             <LinkWorkspaceButton environmentId={environmentId} projectId={projectId} item={item} />
           </>

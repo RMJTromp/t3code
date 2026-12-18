@@ -337,6 +337,9 @@ function servicesLayer(fixture: Fixture) {
       renameBranch: (input) =>
         Effect.sync(() => {
           fixture.renames.push({ oldBranch: input.oldBranch, newBranch: input.newBranch });
+          if (NodeFS.existsSync(input.cwd)) {
+            git(input.cwd, "branch", "-m", input.oldBranch, input.newBranch);
+          }
           return { branch: input.newBranch };
         }),
       removeWorktree: (input) =>
@@ -449,6 +452,8 @@ const storedWorkspace = (
     linkedIssueNumber: null,
     issueReturnedAt: null,
     linkedPullRequestNumber: null,
+    detachedHead: null,
+    targetRef: null,
     ...overrides,
   },
   archivedThreadIds: [],
@@ -1227,6 +1232,7 @@ describe("WorkspaceService", () => {
       yield* store.save(record("rome", "fork/rome", { type: "new", startFromOrigin: true }));
       yield* store.save(record("bern", "fork/bern", { type: "new", startFromOrigin: true }));
       git(fixture.root, "worktree", "add", "-b", "fork/rome", NodePath.join(fixture.root, "rome"));
+      git(fixture.root, "worktree", "add", "-b", "fork/oslo", NodePath.join(fixture.root, "oslo"));
       git(fixture.root, "config", "branch.fork/rome.remote", "origin");
       chat("oslo", "fork/oslo");
       chat("lima", "feature/lima");
@@ -1278,6 +1284,67 @@ describe("WorkspaceService", () => {
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
     );
   });
+  it.effect("follows the checkout to another branch, a detached commit, and back", () => {
+    const fixture = makeFixture();
+    const oslo = NodePath.join(fixture.root, "oslo");
+    git(fixture.root, "worktree", "add", "-b", "fork/oslo", oslo);
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "gh"),
+      [
+        "#!/bin/sh",
+        'if [ "$(git symbolic-ref --quiet --short HEAD)" != fork/oslo ]; then exit 1; fi',
+        `echo '{"state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"parent"}'`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    const checkedOut = (branch: string | null) =>
+      fixture.emit({
+        type: "thread.metadata-updated",
+        threadId: ThreadId.make("chat-oslo"),
+        payload: {
+          projectId: fixture.projectId,
+          worktreePath: oslo,
+          branch,
+          lineage: { relationshipToParent: null },
+        },
+      } as never);
+
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(storedWorkspace(fixture, "oslo", { baseRef: "parent", targetRef: "main" }));
+      const service = yield* WorkspaceService.make;
+
+      git(oslo, "checkout", "-b", "other");
+      checkedOut("other");
+      yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.branch === "other" && workspace.baseRef === "main",
+      );
+
+      git(oslo, "checkout", "--detach");
+      checkedOut(null);
+      const detached = yield* awaitWorkspace(service, (workspace) => workspace.branch === null);
+      assert.equal(detached.detachedHead, git(oslo, "rev-parse", "HEAD"));
+
+      git(oslo, "checkout", "fork/oslo");
+      checkedOut("fork/oslo");
+      yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.branch === "fork/oslo" && workspace.baseRef === "parent",
+      );
+    }).pipe(
+      Effect.ensuring(Effect.sync(restorePath)),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
   it.effect("merges origin's latest target branch, and undoes a merge that conflicts", () => {
     const fixture = makeFixture();
     const commit = (cwd: string, file: string, text: string) => {

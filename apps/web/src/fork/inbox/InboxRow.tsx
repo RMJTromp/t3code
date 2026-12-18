@@ -20,6 +20,7 @@ import { Badge } from "../../components/ui/badge";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import { cn } from "../../lib/utils";
 import { type IssueMoves, IssueRowActions, IssueStatusMenu } from "./IssueRowActions";
+import { workspaceBranchLabel } from "../workspaces/logic";
 import { ATTENTION_LABELS } from "./logic";
 
 const ATTENTION_BADGES: Record<
@@ -154,14 +155,14 @@ function InboxRowImpl({
                   render={
                     <span className="flex min-w-0 items-center gap-1 rounded-full border border-border/70 px-1.5 text-3xs" />
                   }
-                  label={`Workspace on ${workspace.branch}${workspace.status === "archived" ? " (archived)" : ""}`}
+                  label={`Workspace on ${workspaceBranchLabel(workspace)}${workspace.status === "archived" ? " (archived)" : ""}`}
                 >
                   {workspace.status === "archived" ? (
                     <ArchiveIcon aria-hidden className="size-2.5 shrink-0" />
                   ) : (
                     <LayersIcon aria-hidden className="size-2.5 shrink-0" />
                   )}
-                  <span className="max-w-24 truncate">{workspace.branch}</span>
+                  <span className="max-w-24 truncate">{workspaceBranchLabel(workspace)}</span>
                 </SharedTooltipTrigger>
               )}
               {item.labels.slice(0, 2).map((label) => (

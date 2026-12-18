@@ -314,6 +314,18 @@ export function workspaceLastActivity(
   }, remembered);
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
+/** The checked-out branch, else the detached commit, else the city name before a worktree exists. */
+export function workspaceBranchLabel(
+  workspace: Pick<Workspace, "branch" | "detachedHead" | "name">,
+): string {
+  const { branch, detachedHead } = workspace;
+  if (branch !== null && !COMMIT_SHA.test(branch)) return branch;
+  const commit = detachedHead ?? branch;
+  return commit === null ? workspace.name : `detached @${commit.slice(0, 7)}`;
+}
+
 /** A hand-linked pull request, for the row's icon when none was found on the branch. */
 export function workspaceLinkedPullRequest(
   workspace: Pick<Workspace, "projectId" | "linkedPullRequestNumber">,

@@ -13,6 +13,7 @@ import { openWorkspaceLinkDialog } from "../workspaces/dialogStore";
 import { forkWorkspaceSidebarEnabled } from "../workspaces/registry";
 import { useEnvironmentWorkspaces } from "../workspaces/state";
 import { useOpenWorkspace } from "../workspaces/useOpenWorkspace";
+import { workspaceBranchLabel } from "../workspaces/logic";
 import { type LinkableItem, workspaceForItem } from "./logic";
 
 /** The repository the inbox shows; its own bar already names the workspace. */
@@ -56,7 +57,7 @@ function ItemWorkspaceChip({ environmentId, projectId, item }: WorkspaceLinkProp
   const workspace = useItemWorkspace(environmentId, projectId, item);
   const { open } = useOpenWorkspace();
   if (inInbox || workspace === null || workspace.status === "archived") return null;
-  const label = workspace.branch ?? workspace.name;
+  const label = workspaceBranchLabel(workspace);
   return (
     <SharedTooltipTrigger
       render={

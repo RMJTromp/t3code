@@ -7,6 +7,8 @@ import {
   type ProjectId,
   type Workspace,
   type WorkspaceIssue,
+  type WorkspaceStack,
+  type WorkspaceStackLayer,
   type WorkspaceLogEvent,
 } from "@t3tools/contracts";
 
@@ -338,6 +340,66 @@ export function workspaceIssueNumbers(
       ? [linkedIssueNumber]
       : [];
   return [...new Set([...started, ...workspace.closingIssueNumbers])];
+}
+
+export type WorkspaceStackRow =
+  | { readonly type: "workspace"; readonly workspace: Workspace }
+  | { readonly type: "layer"; readonly layer: WorkspaceStackLayer };
+
+export type WorkspaceListEntry =
+  | { readonly type: "workspace"; readonly workspace: Workspace }
+  | {
+      readonly type: "stack";
+      readonly key: string;
+      readonly rows: ReadonlyArray<WorkspaceStackRow>;
+    };
+
+const stackKeyOf = (stack: WorkspaceStack) =>
+  [stack.trunk, ...stack.layers.map(({ branch }) => branch)].join("\u0000");
+
+/**
+ * Workspaces in the order given, with a stack's layers gathered bottom to top where its most
+ * recent one sits. A parent layer without a workspace keeps its place unless it merged, so the
+ * chain stays readable; layers above the top workspace are left out.
+ */
+export function workspaceListEntries(
+  workspaces: ReadonlyArray<Workspace>,
+): ReadonlyArray<WorkspaceListEntry> {
+  const entries: Array<WorkspaceListEntry> = [];
+  const placed = new Set<string>();
+  for (const workspace of workspaces) {
+    const stack = workspace.stack;
+    const key = stack === null ? null : stackKeyOf(stack);
+    const top =
+      stack === null
+        ? -1
+        : stack.layers.findLastIndex(({ branch }) =>
+            workspaces.some(
+              (member) =>
+                member.branch === branch &&
+                member.stack !== null &&
+                stackKeyOf(member.stack) === key,
+            ),
+          );
+    if (stack === null || key === null || top === -1) {
+      entries.push({ type: "workspace", workspace });
+      continue;
+    }
+    if (placed.has(key)) continue;
+    placed.add(key);
+    const rows = stack.layers.slice(0, top + 1).flatMap((layer): Array<WorkspaceStackRow> => {
+      const holder = workspaces.find(
+        (member) =>
+          member.branch === layer.branch &&
+          member.stack !== null &&
+          stackKeyOf(member.stack) === key,
+      );
+      if (holder !== undefined) return [{ type: "workspace", workspace: holder }];
+      return layer.pullRequest?.state === "merged" ? [] : [{ type: "layer", layer }];
+    });
+    entries.push({ type: "stack", key, rows });
+  }
+  return entries;
 }
 
 /** "3h ago" → "3h", "just now" → "now", as upstream's sidebar shortens it. */

@@ -30,7 +30,9 @@ import {
   WORKSPACE_SETUP_TERMINAL_ID,
   workspaceForPath,
   workspaceMergePrompt,
+  workspaceStackRebasePrompt,
   type WorkspaceMergeSource,
+  type WorkspaceStack,
   workspaceScriptTerminalId,
 } from "@t3tools/contracts";
 import { formatGeneratedBranchName } from "@t3tools/shared/git";
@@ -41,6 +43,7 @@ import {
   resolveProjectScripts,
   setupProjectScript,
 } from "@t3tools/shared/projectScripts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -73,6 +76,19 @@ import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as InboxService from "../inbox/InboxService.ts";
 import { nameWorkspaceBranch } from "./branchNaming.ts";
+import {
+  decodeStackView,
+  githubStacksOf,
+  githubStacksQuery,
+  localStackLayers,
+  localStackOf,
+  localStacksOf,
+  sameStack,
+  stackKey,
+  stackParent,
+  type LocalStack,
+  type StackView,
+} from "./ghStack.ts";
 import { pickCityName } from "./cityNames.ts";
 import { WorkspaceOwnership } from "./WorkspaceOwnership.ts";
 import { runWorkspaceScript, trimWorkspaceLog } from "./WorkspaceScriptRunner.ts";
@@ -98,9 +114,13 @@ export class WorkspaceService extends Context.Service<
         readonly pushed: boolean;
         readonly agentThreadId: ThreadId | null;
         readonly mergeSource: WorkspaceMergeSource | null;
+        /** It rebased the branch's gh stack instead of merging. */
+        readonly stacked: boolean;
       },
       WorkspaceError
     >;
+    /** Has gh-stack track the GitHub stack the branch is in, so it can be kept rebased. */
+    readonly trackStack: (workspaceId: WorkspaceId) => Effect.Effect<Workspace, WorkspaceError>;
     /**
      * Keeps each idle workspace with a ready-for-review pull request and nothing unpushed merged
      * with origin's target branch, and pushes; a conflict goes to an agent. It merges once the
@@ -161,6 +181,7 @@ const GhPullRequestState = Schema.Struct({
   isDraft: Schema.Boolean,
   mergedAt: Schema.NullOr(Schema.String),
   baseRefName: Schema.String,
+  headRefName: Schema.optionalKey(Schema.String),
   closingIssuesReferences: Schema.optionalKey(
     Schema.Array(Schema.Struct({ number: Schema.Number })),
   ),
@@ -699,6 +720,9 @@ export const make = Effect.gen(function* () {
       );
       if (!awaiting) return;
       if (shell.branchPullRequest) return;
+      // gh-stack tracks layers by name; a rename would drop this one from its stack.
+      const stacks = yield* readLocalStacks(shell.projectId, shell.worktreePath);
+      if (localStackOf(stacks, shell.branch) !== null) return;
       if (yield* branchIsPublished(shell.worktreePath, shell.branch)) return;
       yield* nameWorkspaceBranch({
         threadId,
@@ -762,8 +786,23 @@ export const make = Effect.gen(function* () {
     ]);
   });
 
+  /** A rebased stack layer whose remote was also rewritten or added to. */
+  const isDiverged = Effect.fn("WorkspaceService.isDiverged")(function* (workspace: Workspace) {
+    if (workspace.stack?.tracked !== "local") return false;
+    const source = yield* ownRemoteOf(workspace.worktreePath);
+    if (source === null) return false;
+    const cwd = workspace.worktreePath;
+    const ahead = yield* countCommits(cwd, [`${remoteRefOf(source)}..HEAD`]);
+    const behind = yield* countCommits(cwd, [`HEAD..${remoteRefOf(source)}`]);
+    return (ahead ?? 0) > 0 && (behind ?? 0) > 0;
+  });
+
   const countAllBehind = (workspace: Workspace) =>
-    Effect.all({ behindBy: countBehind(workspace), behindRemoteBy: countBehindRemote(workspace) });
+    Effect.all({
+      behindBy: countBehind(workspace),
+      behindRemoteBy: countBehindRemote(workspace),
+      diverged: isDiverged(workspace),
+    });
 
   const refreshBehind = Effect.fn("WorkspaceService.refreshBehind")(function* (
     workspaceId: WorkspaceId,
@@ -773,7 +812,8 @@ export const make = Effect.gen(function* () {
     const counts = yield* countAllBehind(record.workspace);
     if (
       counts.behindBy === record.workspace.behindBy &&
-      counts.behindRemoteBy === record.workspace.behindRemoteBy
+      counts.behindRemoteBy === record.workspace.behindRemoteBy &&
+      counts.diverged === record.workspace.diverged
     ) {
       return;
     }
@@ -854,6 +894,8 @@ export const make = Effect.gen(function* () {
     pr: Option.Option<GhPullRequestState>,
   ) {
     if (Option.isNone(pr) || pr.value.state !== "OPEN") return workspace;
+    // gh-stack retargets a tracked stack's pull requests; its stack file names the parent first.
+    if (workspace.stack?.tracked === "local") return workspace;
     const baseRef = pr.value.baseRefName;
     if (baseRef === workspace.baseRef) return workspace;
     yield* fetchBase(workspace.projectId, baseRef).pipe(Effect.ignore);
@@ -1028,7 +1070,13 @@ export const make = Effect.gen(function* () {
     );
 
   const updateFromBaseNow = (workspaceId: WorkspaceId) =>
-    updateFromBase(workspaceId, { fresh: true });
+    Effect.flatMap(get(workspaceId), ({ workspace }) =>
+      workspace.stack?.tracked === "local"
+        ? updateStack(workspace)
+        : updateFromBase(workspaceId, { fresh: true }).pipe(
+            Effect.map((result) => ({ ...result, stacked: false })),
+          ),
+    );
 
   // Paths of terminals running a command, from the same metadata the clients' red dot reads.
   const busyTerminals = new Map<string, string>();
@@ -1061,7 +1109,7 @@ export const make = Effect.gen(function* () {
           "pr",
           "view",
           "--json",
-          "number,url,state,isDraft,mergedAt,baseRefName,closingIssuesReferences",
+          "number,url,state,isDraft,mergedAt,baseRefName,headRefName,closingIssuesReferences",
         ],
         cwd: workspace.worktreePath,
         timeout: "20 seconds",
@@ -1207,13 +1255,26 @@ export const make = Effect.gen(function* () {
     return pushed.code === 0;
   });
 
-  const launchMergeAgent = Effect.fn("WorkspaceService.launchMergeAgent")(function* (
+  const launchMergeAgent = (
     workspace: Workspace,
     source: WorkspaceMergeSource,
     members: ReadonlyArray<OrchestrationV2ThreadShell>,
     push: boolean,
+  ) =>
+    launchUpdateAgent(
+      workspace,
+      {
+        text: workspaceMergePrompt(source, { push, autonomous: true }),
+        title: `Merge ${source.remote}/${source.branch}`,
+      },
+      members,
+    );
+
+  const launchUpdateAgent = Effect.fn("WorkspaceService.launchUpdateAgent")(function* (
+    workspace: Workspace,
+    { text, title }: { readonly text: string; readonly title: string },
+    members: ReadonlyArray<OrchestrationV2ThreadShell>,
   ) {
-    const text = workspaceMergePrompt(source, { push, autonomous: true });
     const reused = yield* reuseMergeAgent(workspace, text).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("workspace merge agent not reused", {
@@ -1243,7 +1304,7 @@ export const make = Effect.gen(function* () {
     const launched = yield* threadLaunch.launch({
       commandId: CommandId.make(`fork-merge-agent:${workspace.id}:${yield* newId}`),
       projectId: workspace.projectId,
-      title: `Merge ${source.remote}/${source.branch}`,
+      title,
       modelSelection: latest.modelSelection,
       runtimeMode: latest.runtimeMode,
       interactionMode: "default",
@@ -1304,6 +1365,7 @@ export const make = Effect.gen(function* () {
   ) {
     const baseRef = workspace.baseRef;
     if (workspace.status !== "ready" || workspace.setupPending || baseRef === null) return;
+    if (workspace.stack?.tracked === "local") return;
     const behindBy = yield* countBehind(workspace);
     const now = yield* Clock.currentTimeMillis;
     if (behindBy === null || behindBy === 0) {
@@ -1337,6 +1399,462 @@ export const make = Effect.gen(function* () {
     yield* updateFromBase(workspace.id, { fresh: false });
   });
 
+  const asWorkspaceFailure =
+    (message: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.mapError((error) =>
+          isWorkspaceError(error) ? error : workspaceError("git-failed", message),
+        ),
+      );
+
+  const stackFiles = new Map<
+    string,
+    { readonly stamp: string; readonly stacks: ReadonlyArray<LocalStack> }
+  >();
+  /** gh-stack's own record of the stacks in this repository, shared by every worktree. */
+  const readLocalStacks = Effect.fn("WorkspaceService.readLocalStacks")(function* (
+    _projectId: ProjectId,
+    cwd: string,
+  ) {
+    const commonDir = yield* runGit(cwd, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]);
+    if (!commonDir.ok) return [];
+    const file = path.join(commonDir.stdout, "gh-stack");
+    const info = yield* fileSystem.stat(file).pipe(Effect.option);
+    if (Option.isNone(info)) return [];
+    const stamp = `${Option.getOrUndefined(info.value.mtime)?.getTime() ?? 0}:${info.value.size}`;
+    const cached = stackFiles.get(file);
+    if (cached?.stamp === stamp) return cached.stacks;
+    const text = yield* fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    const stacks = localStacksOf(text);
+    stackFiles.set(file, { stamp, stacks });
+    stackViews.clear();
+    return stacks;
+  });
+
+  // `gh stack view` asks GitHub for every layer's pull request, so once per five minutes.
+  const stackViews = new Map<string, { readonly at: number; readonly view: StackView | null }>();
+  const stackViewOf = Effect.fn("WorkspaceService.stackViewOf")(function* (
+    stack: LocalStack,
+    cwd: string,
+  ) {
+    const key = stackKey({
+      trunk: stack.trunk,
+      layers: stack.branches.map((branch) => ({ branch })),
+    });
+    const now = yield* Clock.currentTimeMillis;
+    const cached = stackViews.get(key);
+    if (cached !== undefined && now - cached.at < PULL_REQUEST_LOOKUP_TTL_MS) return cached.view;
+    const output = yield* runGhStack(cwd, ["view", "--json"], "1 minute");
+    const view = output.code === 0 ? Option.getOrNull(decodeStackView(output.stdout)) : null;
+    stackViews.set(key, { at: now, view });
+    return view;
+  });
+
+  const runGhStack = (cwd: string, args: ReadonlyArray<string>, timeout: Duration.Input) =>
+    processRunner
+      .run({
+        command: "gh",
+        args: ["stack", ...args],
+        cwd,
+        env: { GH_PROMPT_DISABLED: "1" },
+        timeout,
+      })
+      .pipe(Effect.orElseSucceed(() => ({ code: -1, stdout: "", stderr: "" })));
+
+  const githubRepositories = new Map<ProjectId, string | null>();
+  /** The github.com repository `gh` uses here; stacks are not on GitHub Enterprise Server. */
+  const githubRepositoryOf = Effect.fn("WorkspaceService.githubRepositoryOf")(function* (
+    projectId: ProjectId,
+    cwd: string,
+  ) {
+    if (githubRepositories.has(projectId)) return githubRepositories.get(projectId) ?? null;
+    const output = yield* processRunner
+      .run({
+        command: "gh",
+        args: ["repo", "view", "--json", "nameWithOwner,url", "--jq", ".url"],
+        cwd,
+        timeout: "20 seconds",
+      })
+      .pipe(Effect.option);
+    const url = Option.getOrNull(output)?.stdout.trim() ?? "";
+    const repository =
+      Option.isSome(output) && output.value.code === 0 && url.startsWith("https://github.com/")
+        ? url.slice("https://github.com/".length)
+        : null;
+    githubRepositories.set(projectId, repository);
+    return repository;
+  });
+
+  const githubStackLookups = new Map<
+    ProjectId,
+    {
+      readonly at: number;
+      readonly key: string;
+      readonly stacks: ReadonlyMap<number, WorkspaceStack>;
+    }
+  >();
+  /** Stacks made on GitHub or elsewhere, for pull requests gh-stack does not track here. */
+  const githubStacks = Effect.fn("WorkspaceService.githubStacks")(function* (
+    projectId: ProjectId,
+    cwd: string,
+    numbers: ReadonlyArray<number>,
+  ) {
+    const key = numbers.toSorted((left, right) => left - right).join();
+    const now = yield* Clock.currentTimeMillis;
+    const cached = githubStackLookups.get(projectId);
+    if (cached?.key === key && now - cached.at < PULL_REQUEST_LOOKUP_TTL_MS) return cached.stacks;
+    const repository = yield* githubRepositoryOf(projectId, cwd);
+    const query = repository === null ? null : githubStacksQuery(repository, numbers);
+    const output =
+      query === null
+        ? null
+        : yield* processRunner
+            .run({
+              command: "gh",
+              args: ["api", "graphql", "-f", `query=${query}`],
+              cwd,
+              timeout: "20 seconds",
+            })
+            .pipe(Effect.option, Effect.map(Option.getOrNull));
+    const stacks = output !== null && output.code === 0 ? githubStacksOf(output.stdout) : new Map();
+    githubStackLookups.set(projectId, { at: now, key, stacks });
+    return stacks;
+  });
+
+  /** Which stack each live workspace's branch is a layer of; a tracked stack sets its target. */
+  const refreshStacks = Effect.gen(function* () {
+    const live = snapshot().filter((workspace) => workspace.status === "ready");
+    const projectIds = new Set(live.map((workspace) => workspace.projectId));
+    for (const projectId of projectIds) {
+      const workspaces = live.filter((workspace) => workspace.projectId === projectId);
+      const root = (yield* loadProject(projectId)).workspaceRoot;
+      const stacks = yield* readLocalStacks(projectId, root);
+      const found = new Map<WorkspaceId, WorkspaceStack>();
+      const tracked = new Map<string, { stack: LocalStack; cwd: string }>();
+      for (const workspace of workspaces) {
+        const stack = workspace.branch === null ? null : localStackOf(stacks, workspace.branch);
+        if (stack === null) continue;
+        const key = stack.branches.join("\u0000");
+        if (!tracked.has(key)) tracked.set(key, { stack, cwd: workspace.worktreePath });
+      }
+      for (const { stack, cwd } of tracked.values()) {
+        const view = yield* stackViewOf(stack, cwd);
+        const isDraft = (branch: string) =>
+          workspaces.find((workspace) => workspace.branch === branch)?.pullRequest?.isDraft ===
+          true;
+        const layers = localStackLayers(stack, view, isDraft);
+        for (const workspace of workspaces) {
+          if (workspace.branch !== null && stack.branches.includes(workspace.branch)) {
+            found.set(workspace.id, { tracked: "local", number: null, trunk: stack.trunk, layers });
+          }
+        }
+      }
+      const untracked = workspaces.flatMap((workspace) =>
+        !found.has(workspace.id) && workspace.pullRequest?.state === "open"
+          ? [workspace.pullRequest.number]
+          : [],
+      );
+      if (untracked.length > 0) {
+        const onGithub = yield* githubStacks(projectId, root, untracked);
+        for (const workspace of workspaces) {
+          const stack =
+            workspace.pullRequest === null ? undefined : onGithub.get(workspace.pullRequest.number);
+          if (!found.has(workspace.id) && stack !== undefined) found.set(workspace.id, stack);
+        }
+      }
+      for (const workspace of workspaces) {
+        const stack = found.get(workspace.id) ?? null;
+        const parent =
+          stack?.tracked === "local" && workspace.branch !== null
+            ? stackParent(stack, workspace.branch)
+            : null;
+        const retarget = parent !== null && parent !== workspace.baseRef;
+        if (sameStack(workspace.stack, stack) && !retarget) continue;
+        yield* update(workspace.id, (record) => ({
+          ...record,
+          workspace: { ...record.workspace, stack, ...(retarget ? { baseRef: parent } : {}) },
+        }));
+        if (retarget) {
+          behindSince.delete(workspace.id);
+          yield* refreshBehind(workspace.id);
+        }
+      }
+    }
+  });
+
+  /** Where each branch is checked out, from git itself, so plain threads and the main folder count. */
+  const worktreesByBranch = Effect.fn("WorkspaceService.worktreesByBranch")(function* (
+    root: string,
+  ) {
+    const listed = yield* runGit(root, ["worktree", "list", "--porcelain"]);
+    const holders = new Map<string, string>();
+    let worktree: string | null = null;
+    for (const line of listed.stdout.split("\n")) {
+      if (line.startsWith("worktree ")) worktree = line.slice("worktree ".length);
+      if (line.startsWith("branch refs/heads/") && worktree !== null) {
+        holders.set(line.slice("branch refs/heads/".length), worktree);
+      }
+    }
+    return holders;
+  });
+
+  const pathIsBusy = Effect.fn("WorkspaceService.pathIsBusy")(function* (
+    projectId: ProjectId,
+    root: string,
+    cwd: string,
+  ) {
+    if (Array.from(busyTerminals.values()).some((busy) => samePath(busy, cwd))) return true;
+    const { threads: shells } = yield* threads.getShellSnapshot({ location: "active", projectId });
+    return shells.some(
+      (shell) => samePath(shell.worktreePath ?? root, cwd) && isBusyInBackground(shell),
+    );
+  });
+
+  /**
+   * Why gh-stack should not rewrite the stack now, if anything: a busy or dirty worktree holding a
+   * layer, or a busy one holding the trunk, which `gh stack sync` fast-forwards in place.
+   */
+  const stackPreflight = Effect.fn("WorkspaceService.stackPreflight")(function* (
+    projectId: ProjectId,
+    root: string,
+    stack: WorkspaceStack,
+  ) {
+    const holders = yield* worktreesByBranch(root);
+    const active = stack.layers.filter((layer) => layer.pullRequest?.state !== "merged");
+    let unpushed = false;
+    let remoteAhead = false;
+    for (const { branch } of active) {
+      const cwd = holders.get(branch);
+      if (cwd !== undefined) {
+        if (yield* pathIsBusy(projectId, root, cwd)) {
+          return { blocker: `An agent or command is running on ${branch}.`, unpushed, remoteAhead };
+        }
+        const status = yield* runGit(cwd, ["status", "--porcelain"]);
+        if (!status.ok || status.stdout !== "") {
+          return { blocker: `${branch} has uncommitted changes.`, unpushed, remoteAhead };
+        }
+      }
+      const remote = `refs/remotes/origin/${branch}`;
+      const ahead = yield* countCommits(root, [`${remote}..refs/heads/${branch}`]);
+      const behind = yield* countCommits(root, [`refs/heads/${branch}..${remote}`]);
+      if (ahead === null || ahead > 0) unpushed = true;
+      if ((behind ?? 0) > 0) remoteAhead = true;
+    }
+    const trunkHolder = holders.get(stack.trunk);
+    if (trunkHolder !== undefined && (yield* pathIsBusy(projectId, root, trunkHolder))) {
+      return {
+        blocker: `An agent or command is running where ${stack.trunk} is checked out.`,
+        unpushed,
+        remoteAhead,
+      };
+    }
+    return { blocker: null, unpushed, remoteAhead };
+  });
+
+  // One gh-stack rewrite at a time across every stack, on top of each layer's own lock.
+  const stackLock = yield* Semaphore.make(1);
+  const withLayerLocks = <A, E>(layers: ReadonlyArray<Workspace>, effect: Effect.Effect<A, E>) =>
+    layers
+      .map(({ id }) => id)
+      .toSorted()
+      .reduceRight<Effect.Effect<A, E>>(
+        (inner, id) => locked(id, inner),
+        stackLock.withPermits(1)(effect),
+      );
+
+  /**
+   * `gh stack sync` when everything is published, else a local `gh stack rebase`. A conflict is
+   * undone and handed to an agent in the bottom layer's workspace.
+   */
+  const rebaseStack = Effect.fn("WorkspaceService.rebaseStack")(function* (
+    host: Workspace,
+    layers: ReadonlyArray<Workspace>,
+    push: boolean,
+  ) {
+    const output = yield* runGhStack(host.worktreePath, push ? ["sync"] : ["rebase"], "5 minutes");
+    if (output.code === 3 && !push) {
+      yield* runGhStack(host.worktreePath, ["rebase", "--abort"], "1 minute");
+    }
+    stackViews.clear();
+    for (const layer of layers) yield* refreshBehind(layer.id);
+    if (output.code === 0) {
+      appendLog(host.id, push ? "Synced the gh stack.\n" : "Rebased the gh stack locally.\n");
+      return { outcome: "updated" as const, agentThreadId: null };
+    }
+    if (output.code !== 3) {
+      const reason = output.stderr.trim().split("\n").at(-1) ?? "";
+      return yield* workspaceError(
+        "git-failed",
+        reason === "" ? "gh stack could not update the stack." : reason,
+      );
+    }
+    const agentThreadId = yield* memberThreads(host).pipe(
+      Effect.flatMap((members) =>
+        launchUpdateAgent(
+          host,
+          {
+            text: workspaceStackRebasePrompt({ push, autonomous: true }),
+            title: "Rebase the gh stack",
+          },
+          members,
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("workspace stack agent not started", {
+          workspaceId: host.id,
+          cause,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    return { outcome: "needs-agent" as const, agentThreadId };
+  });
+
+  const stackLayersOf = (stack: WorkspaceStack, projectId: ProjectId) => {
+    const live = snapshot().filter(
+      (workspace) => workspace.projectId === projectId && workspace.status === "ready",
+    );
+    return stack.layers
+      .filter((layer) => layer.pullRequest?.state !== "merged")
+      .map((layer) => live.find((workspace) => workspace.branch === layer.branch) ?? null);
+  };
+
+  const updateStack = Effect.fn("WorkspaceService.updateStack")(function* (workspace: Workspace) {
+    const stack = workspace.stack;
+    if (stack === null || workspace.status !== "ready") {
+      return yield* workspaceError("invalid-state", "Wait for the workspace to be ready.");
+    }
+    const root = (yield* loadProject(workspace.projectId)).workspaceRoot;
+    const layers = stackLayersOf(stack, workspace.projectId).filter(
+      (layer): layer is Workspace => layer !== null,
+    );
+    const host = layers[0] ?? workspace;
+    const result = yield* withLayerLocks(
+      layers.some(({ id }) => id === workspace.id) ? layers : [...layers, workspace],
+      Effect.gen(function* () {
+        const { blocker, unpushed } = yield* stackPreflight(workspace.projectId, root, stack);
+        if (blocker !== null) return yield* workspaceError("agents-running", blocker);
+        const diverged = layers.find((layer) => layer.diverged);
+        if (diverged !== undefined) {
+          return yield* workspaceError(
+            "invalid-state",
+            `${diverged.branch} and its remote both have commits the other lacks. Reconcile them first.`,
+          );
+        }
+        return { ...(yield* rebaseStack(host, layers, !unpushed)), pushed: !unpushed };
+      }),
+    );
+    return {
+      workspace: (yield* get(workspace.id)).workspace,
+      outcome: result.outcome,
+      pushed: result.outcome === "updated" && result.pushed,
+      agentThreadId: result.agentThreadId,
+      mergeSource: null,
+      stacked: true,
+    };
+  }, asWorkspaceFailure("The stack could not be updated."));
+
+  const stackAttempts = new Map<string, string>();
+  const stackBehindSince = new Map<string, number>();
+  const stackSyncedAt = new Map<string, number>();
+  /**
+   * Keeps each tracked stack rebased with `gh stack sync`, once per stack. Every unmerged layer
+   * needs a workspace with a ready-for-review pull request, and nothing may be unpublished.
+   */
+  const autoUpdateStacks = Effect.gen(function* () {
+    const seen = new Set<string>();
+    for (const workspace of snapshot()) {
+      const stack = workspace.stack;
+      if (stack?.tracked !== "local" || workspace.status !== "ready") continue;
+      const key = `${workspace.projectId}\u0000${stackKey(stack)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const holders = stackLayersOf(stack, workspace.projectId);
+      if (holders.length === 0 || holders.some((layer) => layer === null)) continue;
+      const layers = holders as ReadonlyArray<Workspace>;
+      const now = yield* Clock.currentTimeMillis;
+      if (!layers.some((layer) => (layer.behindBy ?? 0) > 0)) {
+        stackBehindSince.delete(key);
+        continue;
+      }
+      const since = stackBehindSince.get(key) ?? now;
+      stackBehindSince.set(key, since);
+      const lastMergeAt = stackSyncedAt.get(key);
+      if (!autoMergeDue({ now, behindSince: since, lastMergeAt, timing: autoMergeTiming }))
+        continue;
+      const ready = layers.every(
+        (layer) =>
+          !layer.setupPending &&
+          !layer.diverged &&
+          (layer.behindRemoteBy ?? 0) === 0 &&
+          layer.pullRequest?.state === "open" &&
+          !layer.pullRequest.isDraft,
+      );
+      if (!ready) continue;
+      const root = (yield* loadProject(workspace.projectId)).workspaceRoot;
+      const trunk = yield* runGit(root, ["rev-parse", `refs/remotes/origin/${stack.trunk}`]);
+      const heads = yield* Effect.forEach(layers, (layer) =>
+        runGit(layer.worktreePath, ["rev-parse", "HEAD"]),
+      );
+      const attempt = [trunk.stdout, ...heads.map(({ stdout }) => stdout)].join();
+      if (stackAttempts.get(key) === attempt) continue;
+      yield* withLayerLocks(
+        layers,
+        Effect.gen(function* () {
+          const { blocker, unpushed, remoteAhead } = yield* stackPreflight(
+            workspace.projectId,
+            root,
+            stack,
+          );
+          if (blocker !== null || unpushed || remoteAhead) return;
+          stackAttempts.set(key, attempt);
+          stackSyncedAt.set(key, now);
+          stackBehindSince.delete(key);
+          yield* rebaseStack(layers[0]!, layers, true).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("workspace stack sync failed", { stack: key, cause }),
+            ),
+          );
+        }),
+      );
+    }
+  });
+
+  /** Has gh-stack import a stack that exists only on GitHub; this worktree keeps its branch. */
+  const trackStack = Effect.fn("WorkspaceService.trackStack")(function* (workspaceId: WorkspaceId) {
+    const { workspace } = yield* get(workspaceId);
+    if (workspace.stack?.tracked !== "github" || workspace.pullRequest === null) {
+      return yield* workspaceError("invalid-state", "This branch is not in a stack on GitHub.");
+    }
+    const pr = yield* recentPullRequestOf(workspace, { fresh: true });
+    const head = Option.getOrNull(pr)?.headRefName;
+    // gh stack checks out the pull request's head branch; on another name it would switch away.
+    if (head === undefined || head !== workspace.branch) {
+      return yield* workspaceError(
+        "invalid-state",
+        "The checked-out branch is not the pull request's own branch.",
+      );
+    }
+    const output = yield* locked(
+      workspaceId,
+      runGhStack(workspace.worktreePath, ["checkout", workspace.pullRequest.url], "2 minutes"),
+    );
+    if (output.code !== 0) {
+      const reason = output.stderr.trim().split("\n").at(-1) ?? "";
+      return yield* workspaceError(
+        "git-failed",
+        reason === "" ? "gh stack could not track this stack." : reason,
+      );
+    }
+    yield* refreshHead(workspaceId);
+    yield* refreshStacks;
+    return (yield* get(workspaceId)).workspace;
+  }, asWorkspaceFailure("gh stack could not track this stack."));
+
   // Workspaces whose archive started after their pull request merged, so a failed archive
   // script is not rerun every sweep.
   const archivedAfterMerge = new Set<WorkspaceId>();
@@ -1365,29 +1883,45 @@ export const make = Effect.gen(function* () {
 
   // The loop and a direct call never sweep at once, so one target commit starts one agent.
   const autoUpdateLock = yield* Semaphore.make(1);
-  const autoUpdateFromBase: WorkspaceService["Service"]["autoUpdateFromBase"] = Effect.suspend(() =>
-    Effect.forEach(
-      snapshot(),
-      (workspace) =>
-        archiveIfMerged(workspace).pipe(
-          Effect.andThen(() => {
-            const current = records.get(workspace.id)?.workspace;
-            return current?.status === "ready"
-              ? recentPullRequestOf(current).pipe(
-                  Effect.flatMap((pr) => followPullRequestBase(current, pr)),
-                  Effect.flatMap(autoUpdateWorkspace),
-                )
-              : Effect.void;
-          }),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("workspace auto update skipped", {
-              workspaceId: workspace.id,
-              cause,
+  const autoUpdateFromBase: WorkspaceService["Service"]["autoUpdateFromBase"] = Effect.gen(
+    function* () {
+      const skipped = (workspaceId: WorkspaceId) => (cause: Cause.Cause<unknown>) =>
+        Effect.logWarning("workspace auto update skipped", { workspaceId, cause });
+      yield* Effect.forEach(
+        snapshot(),
+        (workspace) =>
+          archiveIfMerged(workspace).pipe(
+            Effect.andThen(() => {
+              const current = records.get(workspace.id)?.workspace;
+              return current?.status === "ready" ? recentPullRequestOf(current) : Effect.void;
             }),
+            Effect.catchCause(skipped(workspace.id)),
           ),
+        { discard: true },
+      );
+      yield* refreshStacks.pipe(
+        Effect.catchCause((cause) => Effect.logWarning("workspace stacks not read", { cause })),
+      );
+      yield* Effect.forEach(
+        snapshot(),
+        (workspace) => {
+          const current = records.get(workspace.id)?.workspace;
+          return current?.status === "ready"
+            ? recentPullRequestOf(current).pipe(
+                Effect.flatMap((pr) => followPullRequestBase(current, pr)),
+                Effect.flatMap(autoUpdateWorkspace),
+                Effect.catchCause(skipped(workspace.id)),
+              )
+            : Effect.void;
+        },
+        { discard: true },
+      );
+      yield* autoUpdateStacks.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("workspace stack update skipped", { cause }),
         ),
-      { discard: true },
-    ),
+      );
+    },
   ).pipe(autoUpdateLock.withPermits(1));
 
   /** Kept on the workspace so archiving or deleting the chat does not drop it in the sidebar. */
@@ -1750,6 +2284,8 @@ export const make = Effect.gen(function* () {
           linkedPullRequestNumber: null,
           pullRequest: null,
           closingIssueNumbers: [],
+          stack: null,
+          diverged: false,
         };
         yield* put({ workspace, archivedThreadIds: [], log: "" });
         if (linkedIssueNumber !== undefined && Option.isSome(inbox)) {
@@ -2414,6 +2950,7 @@ export const make = Effect.gen(function* () {
 
   return WorkspaceService.of({
     updateFromBase: updateFromBaseNow,
+    trackStack,
     autoUpdateFromBase,
     runProjectScript,
     linkItem,

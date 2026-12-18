@@ -24,6 +24,7 @@ import {
   unassignedProjectThreads,
   workspaceDraftSlot,
   workspaceIssueNumbers,
+  workspaceListEntries,
 } from "./logic";
 
 const projectId = ProjectId.make("project-1");
@@ -56,6 +57,8 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     linkedIssueBranch: null,
     pullRequest: null,
     closingIssueNumbers: [],
+    stack: null,
+    diverged: false,
     detachedHead: null,
     targetRef: null,
     ...overrides,
@@ -389,5 +392,32 @@ describe("workspaceIssueNumbers", () => {
     expect(
       workspaceIssueNumbers({ ...started, branch: "someone-elses-pr", closingIssueNumbers: [3] }),
     ).toEqual([3]);
+  });
+});
+
+describe("workspaceListEntries", () => {
+  const stack = {
+    tracked: "local" as const,
+    number: null,
+    trunk: "main",
+    layers: [
+      { branch: "schema", pullRequest: { number: 1, state: "merged" as const, isDraft: false } },
+      { branch: "auth", pullRequest: { number: 2, state: "open" as const, isDraft: false } },
+      { branch: "api", pullRequest: { number: 3, state: "open" as const, isDraft: false } },
+      { branch: "ui", pullRequest: null },
+    ],
+  };
+  const named = (name: string, branch: string, stacked = true) =>
+    workspace({ id: WorkspaceId.make(`ws-${name}`), name, branch, stack: stacked ? stack : null });
+
+  it("gathers a stack where its most recent layer sits, keeping an open parent without a workspace", () => {
+    const api = named("lima", "api");
+    const other = named("rome", "fix", false);
+    const entries = workspaceListEntries([api, other, named("oslo", "ui")]);
+    expect(entries.map((entry) => entry.type)).toEqual(["stack", "workspace"]);
+    const rows = entries[0]?.type === "stack" ? entries[0].rows : [];
+    expect(
+      rows.map((row) => (row.type === "workspace" ? row.workspace.name : row.layer.branch)),
+    ).toEqual(["auth", "lima", "oslo"]);
   });
 });

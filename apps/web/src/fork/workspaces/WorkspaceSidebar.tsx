@@ -3,7 +3,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, Workspace } from "@t3tools/contracts";
+import type { EnvironmentId, Workspace, WorkspaceStackLayer } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import {
@@ -55,13 +55,14 @@ import {
   workspaceBranchLabel,
   workspaceIssueNumbers,
   workspaceLastActivity,
+  workspaceListEntries,
 } from "./logic";
 import { useEnvironmentWorkspaces } from "./state";
 import { useWorkspaceTerminalActivity } from "./terminalActivity";
 import { useActiveWorkspaceLocation } from "./useActiveWorkspaceLocation";
 import { useArchiveWorkspace } from "./useArchiveWorkspace";
 import { useCreateWorkspace, useOpenWorkspace } from "./useOpenWorkspace";
-import { UpdateFromBaseButton } from "./UpdateFromBaseButton";
+import { TrackStackButton, UpdateFromBaseButton } from "./UpdateFromBaseButton";
 import { type ThreadAttention, useThreadAttention } from "./useThreadAttention";
 import { useThreadShells } from "./useThreadShells";
 import { BrailleSpinner } from "./BrailleSpinner";
@@ -312,19 +313,40 @@ function ProjectGroup({
       </div>
       {isExpanded ? (
         <ul className="ml-4 flex flex-col gap-px border-sidebar-border border-l pl-1">
-          {live.map((workspace) => (
-            <WorkspaceRow
-              key={workspace.id}
-              environmentId={project.environmentId}
-              workspace={workspace}
-              members={threadsForWorkspace(projectThreads, workspace)}
-              subagents={subagents}
-              isActive={
-                active.environmentId === project.environmentId &&
-                sameWorkspacePath(active.worktreePath, workspace.worktreePath)
-              }
-            />
-          ))}
+          {workspaceListEntries(live).map((entry) => {
+            const row = (workspace: Workspace, depth: number) => (
+              <WorkspaceRow
+                key={workspace.id}
+                environmentId={project.environmentId}
+                workspace={workspace}
+                depth={depth}
+                members={threadsForWorkspace(projectThreads, workspace)}
+                subagents={subagents}
+                isActive={
+                  active.environmentId === project.environmentId &&
+                  sameWorkspacePath(active.worktreePath, workspace.worktreePath)
+                }
+              />
+            );
+            if (entry.type === "workspace") return row(entry.workspace, 0);
+            return (
+              <li key={entry.key}>
+                <ul aria-label="Stacked pull requests" className="flex flex-col gap-px">
+                  {entry.rows.map((stacked, depth) =>
+                    stacked.type === "workspace" ? (
+                      row(stacked.workspace, depth)
+                    ) : (
+                      <StackLayerRow
+                        key={stacked.layer.branch}
+                        layer={stacked.layer}
+                        depth={depth}
+                      />
+                    ),
+                  )}
+                </ul>
+              </li>
+            );
+          })}
           {live.length === 0 ? (
             <li className="px-2 py-1 text-muted-foreground/60 text-xs">No workspaces</li>
           ) : null}
@@ -377,15 +399,47 @@ function ShelfToggle({
   );
 }
 
+const MAX_STACK_INDENT = 4;
+
+/** An elbow tying a stacked row to the layer above it; the first layer sits flush. */
+function StackIndent({ depth }: { depth: number }) {
+  if (depth === 0) return null;
+  return (
+    <span
+      aria-hidden
+      className="-mt-2.5 h-3 w-2 shrink-0 rounded-bl-sm border-sidebar-border border-b border-l"
+      style={{ marginLeft: (Math.min(depth, MAX_STACK_INDENT) - 1) * 10 }}
+    />
+  );
+}
+
+/** A parent layer that has no workspace here, so the chain still reads bottom to top. */
+function StackLayerRow({ layer, depth }: { layer: WorkspaceStackLayer; depth: number }) {
+  const pr = layer.pullRequest;
+  return (
+    <li className="flex h-8 items-center gap-2 pr-1 pl-2 text-sm text-sidebar-muted-foreground/60">
+      <StackIndent depth={depth} />
+      {pr ? (
+        <PullRequestStateGlyph state={pr.state} isDraft={pr.isDraft} className="size-3.5" />
+      ) : (
+        <GitBranchIcon className="size-3.5 shrink-0" />
+      )}
+      <span className="min-w-0 truncate">{layer.branch}</span>
+    </li>
+  );
+}
+
 function WorkspaceRow({
   environmentId,
   workspace,
+  depth,
   members,
   subagents,
   isActive,
 }: {
   environmentId: EnvironmentId;
   workspace: Workspace;
+  depth: number;
   members: ReadonlyArray<EnvironmentThreadShell>;
   subagents: ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>>;
   isActive: boolean;
@@ -421,6 +475,7 @@ function WorkspaceRow({
     >
       {/* The name's button covers the row, so the ↓ button can sit inline without nesting. */}
       <div className="flex min-w-0 flex-1 items-center gap-2 pl-2">
+        <StackIndent depth={depth} />
         {needsInput ? (
           <MessageCircleQuestionIcon
             aria-label="Question pending"
@@ -484,6 +539,7 @@ function WorkspaceRow({
       ) : null}
       {/* Takes the time's place on hover rather than reserving room beside it. */}
       <span className="hidden group-focus-within/workspace:flex group-hover/workspace:flex">
+        <TrackStackButton environmentId={environmentId} workspace={workspace} />
         <Button
           size="icon-xs"
           variant="ghost-muted"

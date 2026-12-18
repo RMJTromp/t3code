@@ -99,6 +99,27 @@ export const WorkspaceBranchPullRequest = Schema.Struct({
 });
 export type WorkspaceBranchPullRequest = typeof WorkspaceBranchPullRequest.Type;
 
+export const WorkspaceStackLayer = Schema.Struct({
+  branch: TrimmedNonEmptyString,
+  pullRequest: Schema.NullOr(
+    Schema.Struct({ number: PositiveInt, state: PullRequestState, isDraft: Schema.Boolean }),
+  ),
+});
+export type WorkspaceStackLayer = typeof WorkspaceStackLayer.Type;
+
+/**
+ * The gh stack the checked-out branch is a layer of. `local` stacks are tracked by gh-stack in
+ * this repository and kept rebased; `github` stacks exist only on GitHub.
+ */
+export const WorkspaceStack = Schema.Struct({
+  tracked: Schema.Literals(["local", "github"]),
+  number: Schema.NullOr(PositiveInt),
+  trunk: TrimmedNonEmptyString,
+  /** Bottom (next to the trunk) to top. */
+  layers: Schema.Array(WorkspaceStackLayer),
+});
+export type WorkspaceStack = typeof WorkspaceStack.Type;
+
 export const Workspace = Schema.Struct({
   id: WorkspaceId,
   projectId: ProjectId,
@@ -163,6 +184,9 @@ export const Workspace = Schema.Struct({
   closingIssueNumbers: Schema.Array(PositiveInt).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  stack: Schema.NullOr(WorkspaceStack).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** A stacked branch and its remote each have commits the other lacks. */
+  diverged: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** When archiving sent the linked issue back to Todo; restoring clears it. */
   issueReturnedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -296,6 +320,8 @@ export const WorkspaceCommand = Schema.Union([
   Schema.Struct({ type: Schema.Literal("linkItem"), ...WorkspaceLinkItemInput.fields }),
   /** Merges origin's latest `baseRef` into the branch. */
   Schema.Struct({ type: Schema.Literal("updateFromBase"), ...WorkspaceRefInput.fields }),
+  /** Has gh-stack track a stack that exists only on GitHub, so it can be kept rebased. */
+  Schema.Struct({ type: Schema.Literal("trackStack"), ...WorkspaceRefInput.fields }),
   Schema.Struct({ type: Schema.Literal("setProjectScripts"), scripts: ProjectWorkspaceScripts }),
   // GitHub CLI reads ride the command RPC too, for the same reason; they change nothing.
   Schema.Struct({
@@ -342,6 +368,8 @@ export const WorkspaceCommandResult = Schema.Struct({
   agentThreadId: Schema.optional(ThreadId),
   /** What the `needs-agent` merge was bringing in. */
   mergeSource: Schema.optional(WorkspaceMergeSource),
+  /** The update rebased the branch's gh stack instead of merging. */
+  stacked: Schema.optional(Schema.Boolean),
   issues: Schema.optional(Schema.Array(WorkspaceIssue)),
   pullRequests: Schema.optional(Schema.Array(WorkspacePullRequest)),
   inbox: Schema.optional(InboxResult),
@@ -459,6 +487,25 @@ export function isWorkspaceScriptTerminalId(terminalId: string): boolean {
 }
 
 /** What a merge agent is told when the target branch, or the branch's own remote, conflicts. */
+export function workspaceStackRebasePrompt(options: {
+  readonly push: boolean;
+  readonly autonomous: boolean;
+}): string {
+  return [
+    "This branch is a layer of a gh stack, which is kept up to date by rebasing, never by merging.",
+    "Run `gh stack rebase`. When it stops on a conflict it names the worktree the conflict is in: resolve the conflicted files there so both sides' changes keep working, `git add` them, then run `gh stack rebase --continue`. Repeat until it finishes.",
+    options.push
+      ? "Run the checks that cover the conflicted files, then run `gh stack push` so every pull request in the stack updates."
+      : "Run the checks that cover the conflicted files. Don't push: some branches in the stack have commits that aren't published yet.",
+    ...(options.autonomous
+      ? [
+          "You are working autonomously: nobody reads this chat or answers questions, so never ask the user anything or wait for a reply.",
+          "If a conflict can only be resolved by a product decision, resolving it risks losing either side's work, or it is in a worktree you cannot edit, do not guess: run `gh stack rebase --abort`, which restores every branch, and end with one short line naming what blocked the rebase.",
+        ]
+      : []),
+  ].join("\n");
+}
+
 export function workspaceMergePrompt(
   source: WorkspaceMergeSource,
   options: { readonly push: boolean; readonly autonomous: boolean },

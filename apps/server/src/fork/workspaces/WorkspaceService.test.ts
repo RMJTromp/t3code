@@ -455,6 +455,8 @@ const storedWorkspace = (
     linkedIssueBranch: null,
     pullRequest: null,
     closingIssueNumbers: [],
+    stack: null,
+    diverged: false,
     detachedHead: null,
     targetRef: null,
     ...overrides,
@@ -1675,6 +1677,105 @@ describe("WorkspaceService", () => {
           git(paths.lima!, "rev-parse", "HEAD"),
         );
       }).pipe(
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
+
+  it.effect(
+    "rebases a tracked gh stack with one gh stack sync once every layer is published, never merging",
+    () => {
+      const fixture = makeFixture();
+      const commit = (cwd: string, file: string) => {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), `${file}\n`);
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", `edit ${file}`);
+      };
+      const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+      git(remote, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "remote", "add", "origin", remote);
+      git(fixture.root, "push", "origin", "main");
+      const oslo = NodePath.join(fixture.root, "oslo");
+      const lima = NodePath.join(fixture.root, "lima");
+      git(fixture.root, "worktree", "add", "-b", "auth", oslo, "main");
+      commit(oslo, "auth.md");
+      git(oslo, "push", "-u", "origin", "HEAD");
+      git(fixture.root, "worktree", "add", "-b", "api", lima, "auth");
+      commit(lima, "api.md");
+      git(lima, "push", "-u", "origin", "HEAD");
+      commit(lima, "wip.md");
+      commit(fixture.root, "main-1.md");
+      git(fixture.root, "push", "origin", "main");
+      NodeFS.writeFileSync(
+        NodePath.join(fixture.root, ".git", "gh-stack"),
+        JSON.stringify({
+          schemaVersion: 1,
+          stacks: [
+            { trunk: { branch: "main" }, branches: [{ branch: "auth" }, { branch: "api" }] },
+          ],
+        }),
+      );
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+      const synced = NodePath.join(bin, "synced");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          'case "$1 $2" in',
+          `  "stack view") echo '{"trunk":"main","branches":[{"name":"auth","isMerged":false,"pr":{"number":1,"state":"OPEN"}},{"name":"api","isMerged":false,"pr":{"number":2,"state":"OPEN"}}]}' ;;`,
+          `  "stack sync") pwd >> "${synced}" ;;`,
+          '  "pr view")',
+          '    if [ "$(git symbolic-ref --short HEAD)" = auth ]; then',
+          `      echo '{"number":1,"url":"https://github.com/o/r/pull/1","state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"main","headRefName":"auth"}'`,
+          "    else",
+          `      echo '{"number":2,"url":"https://github.com/o/r/pull/2","state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"auth","headRefName":"api"}'`,
+          "    fi ;;",
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      const syncs = () =>
+        NodeFS.existsSync(synced) ? NodeFS.readFileSync(synced, "utf8").trim().split("\n") : [];
+      return Effect.gen(function* () {
+        const store = yield* WorkspaceStore.WorkspaceStore;
+        yield* store.save(
+          storedWorkspace(fixture, "oslo", { branch: "auth", worktreePath: oslo, behindBy: 1 }),
+        );
+        yield* store.save(storedWorkspace(fixture, "lima", { branch: "api", worktreePath: lima }));
+        const service = yield* WorkspaceService.make;
+        const limaHead = git(lima, "rev-parse", "HEAD");
+
+        yield* service.autoUpdateFromBase;
+        const byName = new Map(
+          (yield* service.list).map((workspace) => [workspace.name, workspace]),
+        );
+        assert.equal(byName.get("lima")?.stack?.tracked, "local");
+        assert.deepEqual(
+          byName.get("lima")?.stack?.layers.map(({ branch }) => branch),
+          ["auth", "api"],
+        );
+        assert.equal(byName.get("lima")?.baseRef, "auth");
+        assert.deepEqual(syncs(), []);
+
+        git(lima, "push");
+        yield* service.autoUpdateFromBase;
+        assert.deepEqual(syncs(), [NodeFS.realpathSync(oslo)]);
+        assert.equal(git(lima, "rev-parse", "HEAD"), git(remote, "rev-parse", "api"));
+        assert.isFalse(NodeFS.existsSync(NodePath.join(oslo, "main-1.md")));
+        assert.equal(git(lima, "rev-parse", "HEAD"), limaHead);
+
+        yield* service.autoUpdateFromBase;
+        assert.lengthOf(syncs(), 1);
+      }).pipe(
+        Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),
         Effect.ensuring(Effect.sync(restorePath)),
         Effect.scoped,
         Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),

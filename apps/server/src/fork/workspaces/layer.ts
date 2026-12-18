@@ -48,14 +48,17 @@ export const makeForkWorkspaceHandlers = Effect.gen(function* () {
           return workspaces.linkItem(command);
         case "updateFromBase":
           return workspaces.updateFromBase(command.workspaceId).pipe(
-            Effect.map(({ workspace, outcome, pushed, agentThreadId, mergeSource }) => ({
+            Effect.map(({ workspace, outcome, pushed, agentThreadId, mergeSource, stacked }) => ({
               workspace,
               update: outcome,
               pushed,
+              stacked,
               ...(agentThreadId === null ? {} : { agentThreadId }),
               ...(mergeSource === null ? {} : { mergeSource }),
             })),
           );
+        case "trackStack":
+          return workspaces.trackStack(command.workspaceId).pipe(withWorkspace);
         case "setProjectScripts":
           return workspaces.setProjectScripts(command.scripts).pipe(Effect.as({ workspace: null }));
         case "listIssues":

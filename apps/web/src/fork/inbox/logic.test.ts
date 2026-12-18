@@ -31,6 +31,8 @@ function workspace(overrides: Partial<Workspace>): Workspace {
     linkedIssueBranch: null,
     pullRequest: null,
     closingIssueNumbers: [],
+    stack: null,
+    diverged: false,
     detachedHead: null,
     targetRef: null,
     ...overrides,

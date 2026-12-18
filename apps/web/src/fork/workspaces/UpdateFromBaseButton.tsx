@@ -1,5 +1,6 @@
 import {
   workspaceMergePrompt,
+  workspaceStackRebasePrompt,
   type EnvironmentId,
   type Workspace,
   type WorkspaceError,
@@ -8,7 +9,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { ArrowDownIcon } from "lucide-react";
+import { ArrowDownIcon, LayersIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -51,6 +52,42 @@ function useUpdateFromBase() {
     }
     if (result.value.update === "up-to-date") {
       toastManager.add({ type: "info", title: `${workspace.name} is up to date` });
+      return;
+    }
+    if (result.value.stacked === true) {
+      if (result.value.update === "updated") {
+        toastManager.add({
+          type: "success",
+          title: "Rebased the stack",
+          description:
+            result.value.pushed === true
+              ? "Every layer's pull request is updated."
+              : "Some layers have unpushed commits; run gh stack push when they're ready.",
+        });
+        return;
+      }
+      if (result.value.agentThreadId !== undefined) {
+        await openThread(environmentId, result.value.agentThreadId);
+        toastManager.add({
+          type: "info",
+          title: "The stack has conflicts",
+          description: "An agent is rebasing it in the background.",
+        });
+        return;
+      }
+      const opened = await newChat(environmentId, workspace);
+      if (opened === null) return;
+      useComposerDraftStore
+        .getState()
+        .setPrompt(
+          opened.draftId,
+          workspaceStackRebasePrompt({ push: result.value.pushed === true, autonomous: false }),
+        );
+      toastManager.add({
+        type: "info",
+        title: "The stack has conflicts",
+        description: "Send the prompt in the new chat to have an agent rebase it.",
+      });
       return;
     }
     if (result.value.update === "updated") {
@@ -98,6 +135,7 @@ const commits = (count: number) => `${count} ${count === 1 ? "commit" : "commits
 
 /** What the branch lacks from its own remote and from origin's target branch. */
 function behindLabel(workspace: Workspace): string | null {
+  if (workspace.stack?.tracked === "local") return stackBehindLabel(workspace);
   const remote = workspace.behindRemoteBy ?? 0;
   const base = workspace.behindBy ?? 0;
   const parts = [
@@ -108,6 +146,20 @@ function behindLabel(workspace: Workspace): string | null {
   const action =
     remote > 0 && base > 0 ? "pull and merge them in" : remote > 0 ? "pull them" : "merge them in";
   return `${parts.join(", ")}. Click to ${action}.`;
+}
+
+function stackBehindLabel(workspace: Workspace): string | null {
+  if (workspace.diverged) {
+    return `${workspace.branch} and its remote both have commits the other lacks. Reconcile them before the stack can be rebased.`;
+  }
+  const base = workspace.behindBy ?? 0;
+  const remote = workspace.behindRemoteBy ?? 0;
+  if (base === 0 && remote === 0) return null;
+  const parts = [
+    ...(base > 0 ? [`${commits(base)} new on ${workspace.baseRef}`] : []),
+    ...(remote > 0 ? [`${commits(remote)} pushed to this branch by someone else`] : []),
+  ];
+  return `${parts.join(", ")}. Click to rebase the stack with gh stack.`;
 }
 
 /** Shows how far the branch trails its own remote and origin's target branch; a click updates it. */
@@ -140,8 +192,59 @@ export function UpdateFromBaseButton({
           />
         }
       >
-        <ArrowDownIcon />
-        <span className="tabular-nums">{behindBy}</span>
+        {workspace.diverged ? (
+          <TriangleAlertIcon className="text-warning-foreground" />
+        ) : (
+          <>
+            <ArrowDownIcon />
+            <span className="tabular-nums">{behindBy}</span>
+          </>
+        )}
+      </TooltipTrigger>
+      <TooltipPopup side="top">{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/** Has gh-stack track a stack that exists only on GitHub, so updates rebase it like one made here. */
+export function TrackStackButton({
+  environmentId,
+  workspace,
+}: {
+  environmentId: EnvironmentId;
+  workspace: Workspace;
+}) {
+  const command = useAtomCommand(forkWorkspaceEnvironment.command, { reportFailure: false });
+  const [tracking, setTracking] = useState(false);
+  if (workspace.stack?.tracked !== "github" || workspace.status !== "ready") return null;
+  const label = "Track this stack with gh stack, so updates rebase it";
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label={label}
+            disabled={tracking}
+            onClick={async () => {
+              setTracking(true);
+              const result = await command({
+                environmentId,
+                input: { type: "trackStack", workspaceId: workspace.id },
+              });
+              setTracking(false);
+              if (isAtomCommandInterrupted(result) || result._tag === "Success") return;
+              toastManager.add({
+                type: "error",
+                title: "Couldn't track the stack",
+                description: asWorkspaceError(squashAtomCommandFailure(result))?.message,
+              });
+            }}
+          />
+        }
+      >
+        <LayersIcon />
       </TooltipTrigger>
       <TooltipPopup side="top">{label}</TooltipPopup>
     </Tooltip>

@@ -2102,4 +2102,376 @@ describe("WorkspaceService", () => {
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
     );
   });
+
+  it.effect("refuses invalid stacked workspace parents synchronously before creating", () => {
+    const fixture = makeFixture();
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-stack-reject-"));
+    const modeFile = NodePath.join(bin, "mode");
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "gh"),
+      [
+        "#!/bin/sh",
+        `mode=$(cat "${modeFile}")`,
+        'case "$1 $2" in',
+        '  "stack --version")',
+        '    if [ "$mode" = "old-version" ]; then echo "gh stack version 0.1.9"; else echo "gh stack version 0.2.1"; fi ;;',
+        '  "pr view")',
+        '    case "$mode" in',
+        '      closed) echo \'{"state":"MERGED","isCrossRepository":false,"headRefName":"feat-a","baseRefName":"main"}\' ;;',
+        '      fork) echo \'{"state":"OPEN","isCrossRepository":true,"headRefName":"feat-a","baseRefName":"main"}\' ;;',
+        '      *) echo \'{"state":"OPEN","isCrossRepository":false,"headRefName":"feat-a","baseRefName":"main"}\' ;;',
+        "    esac ;;",
+        '  "repo view") echo "https://github.com/o/r" ;;',
+        '  "api graphql")',
+        '    case "$mode" in',
+        '      github-above) echo \'{"data":{"repository":{"pr10":{"stack":{"number":1,"baseRefName":"main","entries":{"nodes":[{"position":1,"pullRequest":{"number":10,"state":"OPEN","isDraft":false,"headRefName":"feat-a"}},{"position":2,"pullRequest":{"number":11,"state":"OPEN","isDraft":false,"headRefName":"feat-b"}}]}}}}} }\' ;;',
+        '      lower-local) echo \'{"data":{"repository":{"pr10":{"stack":{"number":1,"baseRefName":"main","entries":{"nodes":[{"position":1,"pullRequest":{"number":9,"state":"OPEN","isDraft":false,"headRefName":"feat-lower"}},{"position":2,"pullRequest":{"number":10,"state":"OPEN","isDraft":false,"headRefName":"feat-a"}}]}}}}} }\' ;;',
+        '      *) echo \'{"data":{"repository":{"pr10":{"stack":null}}}}\' ;;',
+        "    esac ;;",
+        "  *) exit 1 ;;",
+        "esac",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    const stackFile = NodePath.join(fixture.root, ".git", "gh-stack");
+    return Effect.gen(function* () {
+      const service = yield* WorkspaceService.make;
+      const tryCreate = () =>
+        service
+          .create({ projectId: fixture.projectId, checkout: { type: "stack", number: 10 } })
+          .pipe(Effect.flip);
+
+      NodeFS.writeFileSync(modeFile, "old-version");
+      const oldVer = yield* tryCreate();
+      assert.equal(oldVer.reason, "github-cli-unavailable");
+      assert.include(oldVer.message, "0.2.0");
+
+      NodeFS.writeFileSync(modeFile, "closed");
+      const closed = yield* tryCreate();
+      assert.equal(closed.reason, "invalid-state");
+      assert.include(closed.message, "merged");
+
+      NodeFS.writeFileSync(modeFile, "fork");
+      const fork = yield* tryCreate();
+      assert.equal(fork.reason, "invalid-state");
+      assert.include(fork.message, "fork");
+
+      // Parent in a local stack with another branch above it (even without a PR).
+      NodeFS.writeFileSync(modeFile, "ok");
+      NodeFS.writeFileSync(
+        stackFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          stacks: [
+            {
+              trunk: { branch: "main" },
+              branches: [{ branch: "feat-a" }, { branch: "feat-local-top" }],
+            },
+          ],
+        }),
+      );
+      const nonTopLocal = yield* tryCreate();
+      assert.equal(nonTopLocal.reason, "invalid-state");
+      assert.include(nonTopLocal.message, "feat-local-top");
+      NodeFS.unlinkSync(stackFile);
+
+      // Parent has an open PR stacked on top of it on GitHub.
+      NodeFS.writeFileSync(modeFile, "github-above");
+      const githubAbove = yield* tryCreate();
+      assert.equal(githubAbove.reason, "invalid-state");
+      assert.include(githubAbove.message, "#11");
+
+      // Parent is not in a local stack, but an open lower layer is.
+      NodeFS.writeFileSync(modeFile, "lower-local");
+      NodeFS.writeFileSync(
+        stackFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          stacks: [{ trunk: { branch: "main" }, branches: [{ branch: "feat-lower" }] }],
+        }),
+      );
+      const lowerLocal = yield* tryCreate();
+      assert.equal(lowerLocal.reason, "invalid-state");
+      assert.include(lowerLocal.message, "feat-lower");
+      assert.lengthOf(yield* service.list, 0);
+    }).pipe(
+      Effect.ensuring(Effect.sync(restorePath)),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.live(
+    "initializes a local stack from a GitHub-only stack, skips merged layers, and names the branch from the first message",
+    () => {
+      const fixture = makeFixture();
+      const commit = (cwd: string, file: string) => {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), `${file}\n`);
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", `add ${file}`);
+      };
+      const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+      git(remote, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "remote", "add", "origin", remote);
+      git(fixture.root, "push", "origin", "main");
+      const scratch = NodePath.join(fixture.root, "scratch");
+      git(fixture.root, "worktree", "add", "-b", "lower", scratch, "main");
+      commit(scratch, "lower.md");
+      git(scratch, "push", "origin", "lower");
+      git(scratch, "checkout", "-b", "parent");
+      commit(scratch, "parent.md");
+      git(scratch, "push", "origin", "parent");
+      git(fixture.root, "worktree", "remove", "--force", scratch);
+      git(fixture.root, "branch", "-D", "lower", "parent");
+
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-stack-init-"));
+      const callsFile = NodePath.join(bin, "calls.log");
+      const stackFile = NodePath.join(fixture.root, ".git", "gh-stack");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          'case "$1 $2" in',
+          '  "stack --version") echo "gh stack version 0.2.1" ;;',
+          '  "pr view") echo \'{"state":"OPEN","isCrossRepository":false,"headRefName":"parent","baseRefName":"lower"}\' ;;',
+          '  "repo view") echo "https://github.com/o/r" ;;',
+          '  "api graphql") echo \'{"data":{"repository":{"pr20":{"stack":{"number":4,"baseRefName":"main","entries":{"nodes":[{"position":1,"pullRequest":{"number":18,"state":"MERGED","isDraft":false,"headRefName":"merged-layer"}},{"position":2,"pullRequest":{"number":19,"state":"OPEN","isDraft":false,"headRefName":"lower"}},{"position":3,"pullRequest":{"number":20,"state":"OPEN","isDraft":false,"headRefName":"parent"}}]}}}}} }\' ;;',
+          '  "stack init")',
+          `    printf "%s|%s\\n" "$(pwd)" "$*" >> "${callsFile}"`,
+          "    shift 2",
+          '    trunk=""',
+          '    if [ "$1" = "--base" ]; then trunk="$2"; shift 2; fi',
+          `    node -e 'const fs=require("fs");const [f,t,...bs]=process.argv.slice(1);fs.writeFileSync(f,JSON.stringify({schemaVersion:1,stacks:[{trunk:{branch:t},branches:bs.map((b)=>({branch:b}))}]}));' "${stackFile}" "$trunk" "$@"`,
+          "    ;;",
+          '  "stack view")',
+          '    echo \'{"trunk":"main","branches":[{"name":"lower","isMerged":false,"pr":{"number":19,"state":"OPEN"}},{"name":"parent","isMerged":false,"pr":{"number":20,"state":"OPEN"}},{"name":"fork/add-rate-limit","isMerged":false}]}\' ;;',
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      fixture.branchNameReplies.push({ branch: "fork/add-rate-limit", inconclusive: false });
+      return Effect.gen(function* () {
+        const service = yield* WorkspaceService.make;
+        const created = yield* service.create({
+          projectId: fixture.projectId,
+          setupThreadId: ThreadId.make("thread-stack-init"),
+          checkout: { type: "stack", number: 20 },
+          firstMessage: {
+            text: "Add per-user rate limiting to the API endpoints",
+            title: "Add per-user rate limiting",
+            modelSelection: { instanceId: "codex", model: "gpt-5" } as never,
+            runtimeMode: "full-access",
+          },
+        });
+        assert.isNull(created.branch);
+        assert.equal(created.baseRef, "parent");
+        assert.equal(created.targetRef, "parent");
+
+        const ready = yield* awaitWorkspace(
+          service,
+          (workspace) =>
+            workspace.id === created.id && workspace.status === "ready" && !workspace.setupPending,
+        );
+        assert.equal(ready.branch, "fork/add-rate-limit");
+        assert.equal(
+          git(ready.worktreePath, "rev-parse", "--abbrev-ref", "HEAD"),
+          "fork/add-rate-limit",
+        );
+        assert.equal(
+          git(ready.worktreePath, "config", "branch.fork/add-rate-limit.t3-merge-base"),
+          "parent",
+        );
+        assert.equal(ready.stack?.tracked, "local");
+        assert.deepEqual(
+          ready.stack?.layers.map((layer) => layer.branch),
+          ["lower", "parent", "fork/add-rate-limit"],
+        );
+        assert.isTrue(
+          fixture.dispatched.some(
+            (cmd) =>
+              cmd.type === "thread.metadata.update" &&
+              cmd.threadId === "thread-stack-init" &&
+              cmd.branch === "fork/add-rate-limit",
+          ),
+        );
+        const [initCwd, initArgs] = NodeFS.readFileSync(callsFile, "utf8").trim().split("|");
+        assert.equal(NodeFS.realpathSync(initCwd!), NodeFS.realpathSync(ready.worktreePath));
+        assert.equal(initArgs, "stack init --base main lower parent fork/add-rate-limit");
+      }).pipe(
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
+
+  it.live(
+    "runs gh stack add in the parent's worktree when checked out, and cleans up and retries cleanly when not checked out",
+    () => {
+      const fixture = makeFixture();
+      const commit = (cwd: string, file: string) => {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), `${file}\n`);
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", `add ${file}`);
+      };
+      const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+      git(remote, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "remote", "add", "origin", remote);
+      git(fixture.root, "push", "origin", "main");
+
+      // Parent branch `auth` in a local stack and checked out in worktree `parentWt`.
+      const parentWt = NodePath.join(fixture.root, "parent-wt");
+      git(fixture.root, "worktree", "add", "-b", "auth", parentWt, "main");
+      commit(parentWt, "auth.md");
+      git(parentWt, "push", "origin", "auth");
+
+      const stackFile = NodePath.join(fixture.root, ".git", "gh-stack");
+      NodeFS.writeFileSync(
+        stackFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          stacks: [{ trunk: { branch: "main" }, branches: [{ branch: "auth" }] }],
+        }),
+      );
+
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-stack-add-"));
+      const callsFile = NodePath.join(bin, "calls.log");
+      const failAddMarker = NodePath.join(bin, "fail-add");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          'case "$1 $2" in',
+          '  "stack --version") echo "gh stack version 0.2.1" ;;',
+          '  "pr view")',
+          '    if [ "$3" = "31" ]; then',
+          '      echo \'{"state":"OPEN","isCrossRepository":false,"headRefName":"auth","baseRefName":"main"}\'',
+          "    else",
+          '      echo \'{"state":"OPEN","isCrossRepository":false,"headRefName":"billing","baseRefName":"main"}\'',
+          "    fi ;;",
+          '  "repo view") echo "https://github.com/o/r" ;;',
+          '  "api graphql") echo \'{"data":{"repository":{"pr31":{"stack":null},"pr32":{"stack":null}}}}\' ;;',
+          '  "stack add")',
+          `    printf "%s|%s\\n" "$(pwd)" "$*" >> "${callsFile}"`,
+          `    if [ -e "${failAddMarker}" ]; then echo "simulated add failure" >&2; exit 1; fi`,
+          "    parent=$(git symbolic-ref --quiet --short HEAD)",
+          '    branch="$3"',
+          '    if ! git rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then',
+          '      git checkout -q -b "$branch"',
+          "    fi",
+          `    node -e 'const fs=require("fs");const [f,b,p]=process.argv.slice(1);const d=JSON.parse(fs.readFileSync(f,"utf8"));const s=d.stacks.find((x)=>x.branches.some((y)=>y.branch===p));if(s&&!s.branches.some((y)=>y.branch===b))s.branches.push({branch:b});fs.writeFileSync(f,JSON.stringify(d));' "${stackFile}" "$branch" "$parent"`,
+          "    ;;",
+          '  "stack view") echo \'{"trunk":"main","branches":[]}\' ;;',
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      return Effect.gen(function* () {
+        const service = yield* WorkspaceService.make;
+
+        // 3b: parent checked out in `parentWt` -> `gh stack add` MUST run with cwd = parentWt.
+        const first = yield* service.create({
+          projectId: fixture.projectId,
+          checkout: { type: "stack", number: 31 },
+        });
+        const firstReady = yield* awaitWorkspace(
+          service,
+          (workspace) =>
+            workspace.id === first.id && workspace.status === "ready" && !workspace.setupPending,
+        );
+        assert.equal(firstReady.branch, `fork/${firstReady.name}`);
+        assert.equal(git(parentWt, "rev-parse", "--abbrev-ref", "HEAD"), "auth");
+        assert.equal(
+          git(firstReady.worktreePath, "config", `branch.${firstReady.branch}.t3-merge-base`),
+          "auth",
+        );
+        assert.equal(firstReady.stack?.tracked, "local");
+        const [addCwd, addArgs] = NodeFS.readFileSync(callsFile, "utf8").trim().split("|");
+        assert.equal(NodeFS.realpathSync(addCwd!), NodeFS.realpathSync(parentWt));
+        assert.equal(addArgs, `stack add ${firstReady.branch}`);
+
+        // 3c: parent `billing` in local stack and NOT checked out anywhere, strictly behind origin.
+        const tempWt = NodePath.join(fixture.root, "temp-billing");
+        git(fixture.root, "worktree", "add", "-b", "billing", tempWt, "main");
+        commit(tempWt, "b1.md");
+        git(tempWt, "push", "origin", "billing");
+        const b1Sha = git(tempWt, "rev-parse", "HEAD");
+        commit(tempWt, "b2.md");
+        git(tempWt, "push", "origin", "billing");
+        const b2Sha = git(tempWt, "rev-parse", "HEAD");
+        git(fixture.root, "worktree", "remove", "--force", tempWt);
+        git(fixture.root, "branch", "-f", "billing", b1Sha);
+        const currentStack = JSON.parse(NodeFS.readFileSync(stackFile, "utf8")) as {
+          schemaVersion: number;
+          stacks: Array<{ trunk: { branch: string }; branches: Array<{ branch: string }> }>;
+        };
+        currentStack.stacks.push({ trunk: { branch: "main" }, branches: [{ branch: "billing" }] });
+        NodeFS.writeFileSync(stackFile, JSON.stringify(currentStack));
+
+        // First attempt fails `gh stack add`: worktree must be removed so `billing` is not left locked.
+        NodeFS.writeFileSync(failAddMarker, "");
+        fixture.branchNameReplies.push({ branch: "fork/invoice-pdf", inconclusive: false });
+        const second = yield* service.create({
+          projectId: fixture.projectId,
+          checkout: { type: "stack", number: 32 },
+          firstMessage: {
+            text: "Generate PDF invoices for billing",
+            title: "Generate PDF invoices",
+            modelSelection: { instanceId: "codex", model: "gpt-5" } as never,
+            runtimeMode: "full-access",
+          },
+        });
+        const failed = yield* awaitWorkspace(
+          service,
+          (workspace) => workspace.id === second.id && workspace.status === "failed",
+        );
+        assert.equal(failed.branch, "fork/invoice-pdf");
+        assert.isFalse(NodeFS.existsSync(failed.worktreePath));
+        assert.equal(git(fixture.root, "rev-parse", "billing"), b2Sha);
+
+        // Retry succeeds, reusing persisted `fork/invoice-pdf` without calling text generation again.
+        NodeFS.unlinkSync(failAddMarker);
+        const namedCountBeforeRetry = fixture.namedConversations.length;
+        yield* service.retry(second.id);
+        const secondReady = yield* awaitWorkspace(
+          service,
+          (workspace) =>
+            workspace.id === second.id && workspace.status === "ready" && !workspace.setupPending,
+        );
+        assert.equal(fixture.namedConversations.length, namedCountBeforeRetry);
+        assert.equal(secondReady.branch, "fork/invoice-pdf");
+        assert.equal(
+          git(secondReady.worktreePath, "rev-parse", "--abbrev-ref", "HEAD"),
+          "fork/invoice-pdf",
+        );
+        assert.equal(git(secondReady.worktreePath, "rev-parse", "HEAD"), b2Sha);
+        assert.equal(
+          git(secondReady.worktreePath, "config", "branch.fork/invoice-pdf.t3-merge-base"),
+          "billing",
+        );
+        assert.equal(secondReady.stack?.tracked, "local");
+      }).pipe(
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
 });

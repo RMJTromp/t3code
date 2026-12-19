@@ -20,6 +20,23 @@ const StackFile = Schema.Struct({
 });
 const decodeStackFile = Schema.decodeUnknownOption(Schema.fromJsonString(StackFile));
 
+const parseGhStackVersion = (text: string): readonly [number, number, number] | null => {
+  const match = /\bv?(\d+)\.(\d+)\.(\d+)\b/.exec(text);
+  if (match === null) return null;
+  const major = Number.parseInt(match[1]!, 10);
+  const minor = Number.parseInt(match[2]!, 10);
+  const patch = Number.parseInt(match[3]!, 10);
+  return Number.isSafeInteger(major) && Number.isSafeInteger(minor) && Number.isSafeInteger(patch)
+    ? ([major, minor, patch] as const)
+    : null;
+};
+
+/** Worktree-aware `init` and `add` arrived in gh-stack 0.2.0. */
+export const isGhStackVersionSupported = (text: string): boolean => {
+  const version = parseGhStackVersion(text);
+  return version !== null && (version[0] > 0 || version[1] >= 2);
+};
+
 export const localStacksOf = (text: string): ReadonlyArray<LocalStack> =>
   Option.match(decodeStackFile(text), {
     onNone: () => [],
@@ -118,10 +135,12 @@ export const githubStacksQuery = (
   return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { ${fields.join(" ")} } }`;
 };
 
-export const githubStacksOf = (text: string): ReadonlyMap<number, WorkspaceStack> =>
-  Option.match(decodeGithubStacks(text), {
-    onNone: () => new Map(),
-    onSome: ({ data }) =>
+export const parseGithubStacks = (
+  text: string,
+): Option.Option<ReadonlyMap<number, WorkspaceStack>> =>
+  Option.map(
+    decodeGithubStacks(text),
+    ({ data }) =>
       new Map(
         Object.entries(data.repository).flatMap(([alias, node]) => {
           const stack = node?.stack;
@@ -148,7 +167,10 @@ export const githubStacksOf = (text: string): ReadonlyMap<number, WorkspaceStack
           ];
         }),
       ),
-  });
+  );
+
+export const githubStacksOf = (text: string): ReadonlyMap<number, WorkspaceStack> =>
+  Option.getOrElse(parseGithubStacks(text), () => new Map());
 
 export const stackParent = (stack: WorkspaceStack, branch: string): string | null => {
   const index = stack.layers.findIndex((layer) => layer.branch === branch);

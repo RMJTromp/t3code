@@ -8,7 +8,7 @@ import type {
 import { deriveLocalBranchNameFromRemoteRef } from "@t3tools/shared/git";
 import { LegendList } from "@legendapp/list/react";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import { CircleDotIcon, GitBranchIcon, GitBranchPlusIcon, XIcon } from "lucide-react";
+import { CircleDotIcon, GitBranchIcon, GitBranchPlusIcon, LayersIcon, XIcon } from "lucide-react";
 import { type ComponentType, type ReactNode, useDeferredValue, useRef, useState } from "react";
 
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
@@ -27,12 +27,13 @@ import {
   ComboboxStatus,
 } from "../../components/ui/combobox";
 import { MiddleTruncate } from "../../components/ui/middle-truncate";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { usePullRequestList } from "../../state/pullRequests";
 import { usePaginatedBranches } from "../../state/queries";
 import { useGhList } from "./github";
 
-/** An existing branch or pull request the workspace checks out instead of a new branch. */
+/** An existing branch, pull request, or stack parent chosen in the composer. */
 export type CheckoutChoice =
   | { readonly type: "branch"; readonly branch: string }
   | {
@@ -40,6 +41,12 @@ export type CheckoutChoice =
       readonly number: number;
       readonly title: string;
       readonly baseBranch: string;
+    }
+  | {
+      readonly type: "stack";
+      readonly number: number;
+      readonly title: string;
+      readonly headBranch: string;
     };
 
 type Tab = "branches" | "pullRequests" | "issues";
@@ -174,6 +181,20 @@ export function CheckoutPicker({
     }
     handleOpenChange(false);
   };
+  const stackOn = (pullRequest: {
+    readonly number: number;
+    readonly title: string;
+    readonly headBranch: string;
+  }) => {
+    onValueChange({
+      type: "stack",
+      number: pullRequest.number,
+      title: pullRequest.title,
+      headBranch: pullRequest.headBranch,
+    });
+    handleOpenChange(false);
+  };
+
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) setQuery("");
@@ -198,8 +219,20 @@ export function CheckoutPicker({
       ) : null}
       {value !== null ? (
         <SelectionChip
-          icon={value.type === "pullRequest" ? PullRequestGlyph.pullRequest : GitBranchIcon}
-          label={value.type === "branch" ? value.branch : `#${value.number} ${value.title}`}
+          icon={
+            value.type === "stack"
+              ? LayersIcon
+              : value.type === "pullRequest"
+                ? PullRequestGlyph.pullRequest
+                : GitBranchIcon
+          }
+          label={
+            value.type === "branch"
+              ? value.branch
+              : value.type === "stack"
+                ? `On #${value.number} ${value.title}`
+                : `#${value.number} ${value.title}`
+          }
           openLabel="Change what this workspace checks out"
           clearLabel="Create a new branch instead"
           onOpen={() => openOn(value.type === "branch" ? "branches" : "pullRequests")}
@@ -307,6 +340,53 @@ export function CheckoutPicker({
                         isDraft: pullRequest.isDraft,
                       })
                     : null;
+                  if (pullRequest) {
+                    return (
+                      <div className="flex min-w-0 items-center gap-0.5">
+                        <ComboboxItem
+                          hideIndicator
+                          index={index}
+                          value={item}
+                          className="min-w-0 flex-1"
+                          onClick={() => select(item)}
+                        >
+                          <PickerRow
+                            icon={
+                              presentation ? (
+                                <presentation.Icon
+                                  role="img"
+                                  aria-label={presentation.label}
+                                  className={cn("size-4 shrink-0", presentation.toneClassName)}
+                                />
+                              ) : null
+                            }
+                            label={item}
+                            description={title}
+                          />
+                        </ComboboxItem>
+                        {!fallBackToUpstream ? (
+                          <SharedTooltipTrigger
+                            label={`Stack on #${pullRequest.number}`}
+                            side="top"
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost-muted"
+                                aria-label={`Stack on top of #${pullRequest.number}`}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={(event) => {
+                                  event.currentTarget.blur();
+                                  stackOn(pullRequest);
+                                }}
+                              />
+                            }
+                          >
+                            <LayersIcon />
+                          </SharedTooltipTrigger>
+                        ) : null}
+                      </div>
+                    );
+                  }
                   return (
                     <ComboboxItem
                       hideIndicator
@@ -314,21 +394,7 @@ export function CheckoutPicker({
                       value={item}
                       onClick={() => select(item)}
                     >
-                      <PickerRow
-                        icon={
-                          presentation ? (
-                            <presentation.Icon
-                              role="img"
-                              aria-label={presentation.label}
-                              className={cn("size-4 shrink-0", presentation.toneClassName)}
-                            />
-                          ) : (
-                            <ForkIssueIcon />
-                          )
-                        }
-                        label={item}
-                        description={title}
-                      />
+                      <PickerRow icon={<ForkIssueIcon />} label={item} description={title} />
                     </ComboboxItem>
                   );
                 }}

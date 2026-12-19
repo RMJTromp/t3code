@@ -96,6 +96,8 @@ export const WorkspaceCheckout = Schema.Union([
   /** The existing `branch`, local or on origin. */
   Schema.Struct({ type: Schema.Literal("branch") }),
   Schema.Struct({ type: Schema.Literal("pullRequest"), number: PositiveInt }),
+  /** A new branch stacked locally with gh-stack on top of open pull request `number`. */
+  Schema.Struct({ type: Schema.Literal("stack"), number: PositiveInt }),
 ]);
 export type WorkspaceCheckout = typeof WorkspaceCheckout.Type;
 
@@ -256,6 +258,7 @@ export const WorkspaceCreateInput = Schema.Struct({
       Schema.Struct({ type: Schema.Literal("new"), startFromOrigin: Schema.Boolean }),
       Schema.Struct({ type: Schema.Literal("branch"), branch: TrimmedNonEmptyString }),
       Schema.Struct({ type: Schema.Literal("pullRequest"), number: PositiveInt }),
+      Schema.Struct({ type: Schema.Literal("stack"), number: PositiveInt }),
     ]),
   ),
   /** Starts `setupThreadId` as a chat with this message, held until setup finishes. */

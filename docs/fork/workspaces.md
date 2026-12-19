@@ -18,10 +18,14 @@ Click **+** next to a repository in the sidebar to open the new-workspace compos
 - The repository menu at the top left switches repositories.
 - The branch next to it is the **target branch**, which the new branch starts from. It defaults
   to the repository's default branch. **Start from remote** in its menu uses origin's latest copy.
-- The branch icon at the top right checks out something that already exists instead. Pick a
-  branch, or an open pull request from **Pull requests**. A branch that is already checked out in
-  another folder can't be picked. Your choice replaces the icon; click it to change it, or hover
-  it and click the **x** to go back to a new branch.
+- The branch icon at the top right checks out something that already exists instead, or starts a
+  new branch stacked on an open pull request. Pick a branch, or an open pull request from **Pull
+  requests** to check it out, or click the layers button next to a pull request to stack a new
+  branch on top of it locally with [gh stack](https://github.com/github/gh-stack) (nothing is
+  pushed or opened as a pull request). A branch that is already checked out in another folder can't
+  be picked. Your choice replaces the icon; click it to change it, or hover it and click the **x**
+  to go back to a new branch. Stacking locks the target branch to the parent pull request's branch
+  until you clear it.
 - **Issues** in the same menu appends an open issue to your message as a fenced Markdown block
   (a linked heading, then its body), with the cursor placed below it. You can edit it before
   sending. Removing the issue removes that
@@ -39,7 +43,7 @@ chores you ask for first, such as merging the main branch, building, or running 
 name it; the name waits for the message that does. When you point at an issue or link, the name
 comes from what the agent found there. A branch that has been pushed or has a pull request
 keeps its name. The name follows your branch naming mode and prefix and
-comes from your Source Control writer or text generation model. The folder keeps its city name, and branches you checked out keep theirs. It opens the first chat right away, and the setup script's
+comes from your Source Control writer or text generation model. The folder keeps its city name, and branches you checked out keep theirs. A stacked workspace names its branch from your first message before creating it, since `gh stack` cannot rename a tracked layer afterward (an empty or inconclusive message keeps the city name). It opens the first chat right away, and the setup script's
 output streams live in a terminal in the right panel. Your message stays queued and is sent once
 setup finishes, even if you have moved on to another workspace.
 If setup fails, the message is still sent, and the workspace shows a warning icon. If the workspace
@@ -145,6 +149,12 @@ single merge commit instead of one per update. An earlier merge that is already 
 replaced when the update pushes too, with a force push that fails if anyone else pushed since.
 
 ### Stacked pull requests
+
+T3 Code installs `github/gh-stack` or upgrades it in the background on startup when the GitHub CLI
+is available. You can start a new stacked layer directly from the new-workspace composer by
+clicking the layers button next to an open pull request in **Pull requests**. Stacking requires an
+open pull request from the same repository that does not already have another layer on top of it,
+and registers the new branch locally with `gh stack` without pushing or creating a pull request.
 
 A branch that is a layer of a [gh stack](https://github.com/github/gh-stack) nests under the layer it
 builds on in the sidebar, bottom layer first. A parent layer with no workspace here shows as a dim row

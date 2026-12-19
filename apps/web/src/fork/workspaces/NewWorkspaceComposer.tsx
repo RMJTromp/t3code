@@ -1,10 +1,11 @@
-import type {
-  EnvironmentId,
-  ModelSelection,
-  ProjectId,
-  RuntimeMode,
-  WorkspaceCommand,
-  WorkspaceIssue,
+import {
+  normalizeWorkspaceBaseRef,
+  type EnvironmentId,
+  type ModelSelection,
+  type ProjectId,
+  type RuntimeMode,
+  type WorkspaceCommand,
+  type WorkspaceIssue,
 } from "@t3tools/contracts";
 import { deriveLocalBranchNameFromRemoteRef } from "@t3tools/shared/git";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -60,6 +61,7 @@ import {
 } from "./dialogStore";
 import { useProfileProjects } from "../profiles/useProfileScope";
 import { useCreateWorkspace } from "./useOpenWorkspace";
+import { useProjectWorkspaceScripts } from "./state";
 
 type Project = ReturnType<typeof useProjects>[number];
 
@@ -231,11 +233,19 @@ function ProjectComposer({
 
   // Shares the target picker's first page, so finding the default costs no extra request.
   const branches = usePaginatedBranches({ environmentId, cwd: project.workspaceRoot, query: "" });
+  const configuredTargetBranch = normalizeWorkspaceBaseRef(
+    useProjectWorkspaceScripts(environmentId, project.id).targetBranch,
+  );
   const defaultBranch =
-    branches.refs.find((ref) => ref.isDefault && ref.isRemote !== true)?.name ??
-    branches.refs.find((ref) => ref.isDefault)?.name ??
+    configuredTargetBranch ||
+    branches.refs.find((ref) => ref.isDefault && ref.isRemote !== true)?.name ||
+    branches.refs.find((ref) => ref.isDefault)?.name ||
     "";
-  const [pickedBaseRef, setPickedBaseRef] = useState<string | null>(null);
+  const [pickedBaseRef, setPickedBaseRef] = useState<string | null>(
+    seed?.checkout?.type === "pullRequest" && seed.checkout.baseBranch.length > 0
+      ? seed.checkout.baseBranch
+      : null,
+  );
   const baseRef = pickedBaseRef ?? defaultBranch;
   const [startFromOrigin, setStartFromOrigin] = useState(
     projectSettings.newWorktreesStartFromOrigin,
@@ -278,8 +288,15 @@ function ProjectComposer({
 
   const submit = async () => {
     if (creating || loadingIssue) return;
-    const baseIsRemote = branches.refs.find((ref) => ref.name === baseRef)?.isRemote === true;
-    const localBase = baseIsRemote ? deriveLocalBranchNameFromRemoteRef(baseRef) : baseRef;
+    const matchedRef = branches.refs.find((ref) => ref.name === baseRef);
+    const baseIsRemote = matchedRef ? matchedRef.isRemote === true : baseRef.startsWith("origin/");
+    const localBase = normalizeWorkspaceBaseRef(
+      baseIsRemote && matchedRef
+        ? deriveLocalBranchNameFromRemoteRef(baseRef, matchedRef.remoteName)
+        : baseRef,
+    );
+    // Omit baseRef when using the project's saved default so retry picks up a Settings fix.
+    const usesProjectDefault = pickedBaseRef === null && configuredTargetBranch.length > 0;
     const checkoutInput: Extract<WorkspaceCommand, { type: "create" }>["checkout"] =
       checkout === null
         ? { type: "new", startFromOrigin: startFromOrigin || baseIsRemote }
@@ -288,7 +305,7 @@ function ProjectComposer({
           : { type: "pullRequest", number: checkout.number };
     setCreating(true);
     const workspace = await createWorkspace(environmentId, project.id, {
-      ...(localBase.length > 0 ? { baseRef: localBase } : {}),
+      ...(!usesProjectDefault && localBase.length > 0 ? { baseRef: localBase } : {}),
       checkout: checkoutInput,
       prompt,
       // Only chips still in the prompt; a deleted chip leaves its record behind.
@@ -325,7 +342,7 @@ function ProjectComposer({
             onValueChange={(next) => {
               setCheckout(next);
               // A pull request is reviewed against its own base.
-              if (next?.type === "pullRequest") setPickedBaseRef(next.baseBranch);
+              if (next?.type === "pullRequest") setPickedBaseRef(next.baseBranch || null);
             }}
             issue={issue}
             onIssueChange={(next) => void changeIssue(next)}

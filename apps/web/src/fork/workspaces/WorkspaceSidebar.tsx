@@ -268,7 +268,7 @@ function ProjectGroup({
           <Button
             size="icon-xs"
             variant="ghost-muted"
-            aria-label={`Workspace scripts for ${project.title}`}
+            aria-label={`Workspace settings for ${project.title}`}
             onClick={() =>
               void navigate({
                 to: "/settings/projects",

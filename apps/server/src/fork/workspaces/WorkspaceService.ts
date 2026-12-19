@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  normalizeWorkspaceBaseRef,
   normalizeWorkspacePath,
   WorkspaceError,
   WorkspaceId,
@@ -8,6 +9,7 @@ import {
   type IssueMoveOutcome,
   type OrchestrationV2ThreadShell,
   type ProjectId,
+  type SetProjectWorkspaceScriptsInput,
   type ThreadId,
   type Workspace,
   type WorkspaceArchiveInput,
@@ -151,7 +153,7 @@ export class WorkspaceService extends Context.Service<
       WorkspaceError
     >;
     readonly setProjectScripts: (
-      scripts: ProjectWorkspaceScripts,
+      scripts: SetProjectWorkspaceScriptsInput,
     ) => Effect.Effect<ProjectWorkspaceScripts, WorkspaceError>;
     /** Open issues through the GitHub CLI, which brings its own auth. */
     readonly listIssues: (input: {
@@ -452,6 +454,9 @@ export const make = Effect.gen(function* () {
       Effect.map((output) => ({ ok: output.code === 0, stdout: output.stdout.trim() })),
       Effect.orElseSucceed(() => ({ ok: false, stdout: "" })),
     );
+
+  const resolveCommit = (cwd: string, ref: string) =>
+    runGit(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
 
   const resolveDefaultBranch = Effect.fn("WorkspaceService.resolveDefaultBranch")(function* (
     root: string,
@@ -1981,27 +1986,38 @@ export const make = Effect.gen(function* () {
     baseRef: string,
     startFromOrigin: boolean,
   ) {
-    if (!startFromOrigin) return baseRef;
+    const localBranch = `refs/heads/${baseRef}`;
+    if (!startFromOrigin && (yield* resolveCommit(root, localBranch)).ok) return baseRef;
     const hasOrigin = yield* git
       .remoteExists({ cwd: root, remoteName: "origin" })
       .pipe(Effect.orElseSucceed(() => false));
-    if (!hasOrigin) return baseRef;
-    appendLog(workspaceId, `Fetching origin/${baseRef}…\n`);
-    yield* git
-      .fetchRemote({ cwd: root, remoteName: "origin", refName: baseRef })
-      .pipe(
-        Effect.catch((error) => Effect.sync(() => appendLog(workspaceId, `${describe(error)}\n`))),
-      );
-    const remoteBase = yield* git
-      .remoteBranchExists({ cwd: root, remoteName: "origin", refName: baseRef })
-      .pipe(Effect.orElseSucceed(() => false));
-    if (!remoteBase) return baseRef;
-    return yield* git
-      .resolveRemoteTrackingCommit({ cwd: root, refName: baseRef, fallbackRemoteName: "origin" })
-      .pipe(
-        Effect.map((resolved) => resolved.commitSha),
-        Effect.orElseSucceed(() => baseRef),
-      );
+    if (hasOrigin) {
+      appendLog(workspaceId, `Fetching origin/${baseRef}…\n`);
+      yield* git
+        .fetchRemote({ cwd: root, remoteName: "origin", refName: baseRef })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => appendLog(workspaceId, `${describe(error)}\n`)),
+          ),
+        );
+      const remoteBase = yield* git
+        .remoteBranchExists({ cwd: root, remoteName: "origin", refName: baseRef })
+        .pipe(Effect.orElseSucceed(() => false));
+      if (remoteBase) {
+        const remoteCommit = yield* git
+          .resolveRemoteTrackingCommit({
+            cwd: root,
+            refName: baseRef,
+            fallbackRemoteName: "origin",
+          })
+          .pipe(
+            Effect.map((resolved) => resolved.commitSha),
+            Effect.orElseSucceed(() => null),
+          );
+        if (remoteCommit !== null) return remoteCommit;
+      }
+    }
+    return (yield* resolveCommit(root, localBranch)).ok ? baseRef : null;
   });
 
   /** Checks out an existing branch, tracking origin's copy when there is no local one. */
@@ -2651,16 +2667,23 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.ignore);
       }
     } else if (!(yield* exists(workspace.worktreePath))) {
-      const baseRef = workspace.baseRef ?? (yield* resolveDefaultBranch(root));
+      const configuredTarget = normalizeWorkspaceBaseRef(
+        projectScripts.get(workspace.projectId)?.targetBranch ?? "",
+      );
+      const explicitBaseRef = workspace.baseRef;
+      let baseRef = explicitBaseRef ?? (configuredTarget || (yield* resolveDefaultBranch(root)));
       const checkout = workspace.checkout;
       let branch = workspace.branch;
       if (checkout.type === "branch" && branch !== null) {
         yield* checkoutExistingBranch(workspaceId, root, branch, workspace.worktreePath);
       } else if (checkout.type === "pullRequest") {
         // Detached first, so upstream's single-checkout PR flow can run inside it.
-        const startRef = yield* resolveStartRef(workspaceId, root, baseRef, true);
         // A commit, not a branch name: the branch may be checked out in the main folder.
-        const startCommit = yield* runGit(root, ["rev-parse", "--verify", `${startRef}^{commit}`]);
+        const startRef =
+          explicitBaseRef === null
+            ? "HEAD"
+            : ((yield* resolveStartRef(workspaceId, root, explicitBaseRef, true)) ?? "HEAD");
+        const startCommit = yield* resolveCommit(root, startRef);
         appendLog(workspaceId, `Creating worktree ${workspace.worktreePath}…\n`);
         yield* git
           .createWorktree({
@@ -2678,20 +2701,31 @@ export const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(gitFailure("Could not check out the pull request")));
         branch = prepared.branch;
+        if (explicitBaseRef === null) baseRef = prepared.pullRequest.baseBranch;
       } else {
         branch = branch ?? workspace.name;
-        const startRef = yield* resolveStartRef(
-          workspaceId,
-          root,
-          baseRef,
-          checkout.type === "new" ? checkout.startFromOrigin : true,
-        );
-        appendLog(workspaceId, `Creating worktree ${workspace.worktreePath} on ${branch}…\n`);
         const branchExists = (yield* listBranchNames(root)).has(branch);
+        const startRef = branchExists
+          ? branch
+          : yield* resolveStartRef(
+              workspaceId,
+              root,
+              baseRef,
+              checkout.type === "new" ? checkout.startFromOrigin : true,
+            );
+        if (startRef === null) {
+          return yield* workspaceError(
+            "git-failed",
+            explicitBaseRef === null && configuredTarget.length > 0
+              ? `Default target branch "${baseRef}" was not found locally or on origin. Update it in Settings → Projects → Workspaces.`
+              : `Target branch "${baseRef}" was not found locally or on origin.`,
+          );
+        }
+        appendLog(workspaceId, `Creating worktree ${workspace.worktreePath} on ${branch}…\n`);
         yield* git
           .createWorktree({
             cwd: root,
-            refName: branchExists ? branch : startRef,
+            refName: startRef,
             ...(branchExists ? {} : { newRefName: branch, baseRefName: baseRef }),
             path: workspace.worktreePath,
           })
@@ -2872,7 +2906,9 @@ export const make = Effect.gen(function* () {
             branches.has(`origin/${branchFor(candidate)}`) ||
             folders.has(candidate),
         );
-        const resolvedBaseRef = stackParentInfo?.parent ?? baseRef ?? null;
+        const normalizedBaseRef =
+          baseRef === undefined ? null : normalizeWorkspaceBaseRef(baseRef) || null;
+        const resolvedBaseRef = stackParentInfo?.parent ?? normalizedBaseRef;
         const workspace: Workspace = {
           id: WorkspaceId.make(yield* newId),
           projectId,
@@ -3391,7 +3427,11 @@ export const make = Effect.gen(function* () {
 
   const setProjectScripts: WorkspaceService["Service"]["setProjectScripts"] = Effect.fn(
     "WorkspaceService.setProjectScripts",
-  )(function* (scripts: ProjectWorkspaceScripts) {
+  )(function* (input: SetProjectWorkspaceScriptsInput) {
+    const scripts: ProjectWorkspaceScripts = {
+      ...input,
+      targetBranch: input.targetBranch ?? projectScripts.get(input.projectId)?.targetBranch ?? "",
+    };
     yield* store.saveProjectScripts(scripts);
     projectScripts.set(scripts.projectId, scripts);
     yield* PubSub.publish(changes, state());

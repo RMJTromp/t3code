@@ -69,14 +69,25 @@ export const ProjectExtraScript = Schema.Struct({
 });
 export type ProjectExtraScript = typeof ProjectExtraScript.Type;
 
-/** Workspace scripts set in Settings; an empty setup or archive falls back to t3.json. */
+/**
+ * Workspace settings for a project. An empty setup or archive falls back to t3.json, and an empty
+ * target branch to the repository's default branch.
+ */
 export const ProjectWorkspaceScripts = Schema.Struct({
   projectId: ProjectId,
   setup: Schema.String,
   archive: Schema.String,
   scripts: Schema.Array(ProjectExtraScript),
+  targetBranch: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 });
 export type ProjectWorkspaceScripts = typeof ProjectWorkspaceScripts.Type;
+
+/** Write payload for `setProjectScripts`; omitting `targetBranch` preserves the stored value. */
+export const SetProjectWorkspaceScriptsInput = Schema.Struct({
+  ...ProjectWorkspaceScripts.fields,
+  targetBranch: Schema.optional(Schema.String),
+});
+export type SetProjectWorkspaceScriptsInput = typeof SetProjectWorkspaceScriptsInput.Type;
 
 /** How the worktree is made; kept on the workspace so a retry repeats it. */
 export const WorkspaceCheckout = Schema.Union([
@@ -319,7 +330,10 @@ export const WorkspaceCommand = Schema.Union([
   /** Merges origin's latest `baseRef` into the branch. */
   Schema.Struct({ type: Schema.Literal("updateFromBase"), ...WorkspaceRefInput.fields }),
   Schema.Struct({ type: Schema.Literal("trackStack"), ...WorkspaceRefInput.fields }),
-  Schema.Struct({ type: Schema.Literal("setProjectScripts"), scripts: ProjectWorkspaceScripts }),
+  Schema.Struct({
+    type: Schema.Literal("setProjectScripts"),
+    scripts: SetProjectWorkspaceScriptsInput,
+  }),
   // GitHub CLI reads ride the command RPC too, for the same reason; they change nothing.
   Schema.Struct({
     type: Schema.Literals(["listIssues", "listPullRequests"]),
@@ -449,6 +463,11 @@ export function normalizeWorkspacePath(path: string): string {
   const trimmed = path.trim();
   if (trimmed.length <= 1) return trimmed;
   return trimmed.replace(/[\\/]+$/, "");
+}
+
+/** Bare branch name without leading `origin/` or `refs/` prefixes. */
+export function normalizeWorkspaceBaseRef(ref: string): string {
+  return ref.trim().replace(/^(?:refs\/(?:heads|remotes\/origin)\/|origin\/)/, "");
 }
 
 export function workspaceForPath<

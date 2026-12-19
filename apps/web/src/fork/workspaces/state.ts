@@ -78,38 +78,53 @@ export function useInboxCounts(
   return all.find((entry) => entry.projectId === projectId) ?? null;
 }
 
-const EMPTY_PROJECT_SCRIPTS: ReadonlyArray<ProjectWorkspaceScripts> = [];
-const EMPTY_PROJECT_SCRIPTS_ATOM = Atom.make(EMPTY_PROJECT_SCRIPTS).pipe(
-  Atom.withLabel("fork:environment-project-scripts:empty"),
-);
+const EMPTY_PROJECT_SCRIPTS_ATOM = Atom.make<ReadonlyArray<ProjectWorkspaceScripts> | null>(
+  null,
+).pipe(Atom.withLabel("fork:environment-project-scripts:empty"));
 
 const environmentProjectScriptsAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get): ReadonlyArray<ProjectWorkspaceScripts> => {
+  Atom.make((get): ReadonlyArray<ProjectWorkspaceScripts> | null => {
     const result = get(forkWorkspaceEnvironment.workspaces({ environmentId, input: {} }));
     return Option.match(AsyncResult.value(result), {
-      onNone: () => EMPTY_PROJECT_SCRIPTS,
+      onNone: () => null,
       onSome: (state) => state.projectScripts,
     });
   }).pipe(Atom.withLabel(`fork:environment-project-scripts:${environmentId}`)),
 );
+
+/** Like `useProjectWorkspaceScripts`, plus whether the initial workspace snapshot has arrived. */
+export function useProjectWorkspaceScriptsState(
+  environmentId: EnvironmentId | null,
+  projectId: ProjectId | null,
+): {
+  readonly loaded: boolean;
+  readonly scripts: Omit<ProjectWorkspaceScripts, "projectId">;
+} {
+  const all = useAtomValue(
+    environmentId === null
+      ? EMPTY_PROJECT_SCRIPTS_ATOM
+      : environmentProjectScriptsAtom(environmentId),
+  );
+  if (all === null) return { loaded: false, scripts: NO_SCRIPTS };
+  return {
+    loaded: true,
+    scripts: all.find((entry) => entry.projectId === projectId) ?? NO_SCRIPTS,
+  };
+}
 
 /** Settings-configured scripts for one checkout; empty when none are saved. */
 export function useProjectWorkspaceScripts(
   environmentId: EnvironmentId | null,
   projectId: ProjectId | null,
 ): Omit<ProjectWorkspaceScripts, "projectId"> {
-  const all = useAtomValue(
-    environmentId === null
-      ? EMPTY_PROJECT_SCRIPTS_ATOM
-      : environmentProjectScriptsAtom(environmentId),
-  );
-  return all.find((entry) => entry.projectId === projectId) ?? NO_SCRIPTS;
+  return useProjectWorkspaceScriptsState(environmentId, projectId).scripts;
 }
 
 const NO_SCRIPTS: Omit<ProjectWorkspaceScripts, "projectId"> = {
   setup: "",
   archive: "",
   scripts: [],
+  targetBranch: "",
 };
 
 export function useEnvironmentWorkspaces(environmentId: EnvironmentId): ReadonlyArray<Workspace> {

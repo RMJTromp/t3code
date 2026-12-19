@@ -71,20 +71,24 @@ import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
+import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as InboxService from "../inbox/InboxService.ts";
-import { nameWorkspaceBranch } from "./branchNaming.ts";
+import { generateWorkspaceBranchName, nameWorkspaceBranch } from "./branchNaming.ts";
 import {
   decodeStackView,
   githubPullRequestState,
   githubStacksOf,
   githubStacksQuery,
+  isGhStackVersionSupported,
   localStackLayers,
   localStackOf,
   localStacksOf,
+  parseGithubStacks,
   sameStack,
   stackParent,
   type LocalStack,
@@ -166,6 +170,7 @@ export class WorkspaceService extends Context.Service<
 >()("t3/fork/workspaces/WorkspaceService") {}
 
 const OUTBOX_DRAIN_TIMEOUT = Duration.seconds(30);
+const STACK_BRANCH_NAME_TIMEOUT = Duration.seconds(6);
 const GH_LIST_LIMIT = 50;
 // A first message stays readable; the agent can still `gh issue view` the rest.
 const ISSUE_BODY_MAX_CHARS = 20_000;
@@ -193,6 +198,16 @@ const PULL_REQUEST_LOOKUP_TTL_MS = 5 * 60_000;
 const decodeGhPullRequestHead = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({ headRefName: Schema.String, isCrossRepository: Schema.Boolean }),
+  ),
+);
+const decodeGhStackParentPullRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      state: Schema.String,
+      isCrossRepository: Schema.Boolean,
+      headRefName: Schema.String,
+      baseRefName: Schema.String,
+    }),
   ),
 );
 
@@ -275,6 +290,17 @@ const isWorkspaceError = Schema.is(WorkspaceError);
 
 const isLive = ({ status }: Workspace): boolean => status !== "archived" && status !== "archiving";
 
+const hasBranchCollision = (existing: ReadonlySet<string>, candidate: string): boolean => {
+  for (const name of [candidate, `origin/${candidate}`]) {
+    if (existing.has(name)) return true;
+    const prefix = `${name}/`;
+    for (const ref of existing) {
+      if (ref.startsWith(prefix) || name.startsWith(`${ref}/`)) return true;
+    }
+  }
+  return false;
+};
+
 export const make = Effect.gen(function* () {
   const store = yield* WorkspaceStore;
   const git = yield* GitWorkflowService.GitWorkflowService;
@@ -282,6 +308,8 @@ export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const textGeneration = yield* TextGeneration.TextGeneration;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const terminals = yield* TerminalManager.TerminalManager;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const sql = yield* SqlClient.SqlClient;
@@ -1416,7 +1444,10 @@ export const make = Effect.gen(function* () {
     string,
     { readonly stamp: string; readonly stacks: ReadonlyArray<LocalStack> }
   >();
-  const readLocalStacks = Effect.fn("WorkspaceService.readLocalStacks")(function* (cwd: string) {
+  const readLocalStacks = Effect.fn("WorkspaceService.readLocalStacks")(function* (
+    cwd: string,
+    options?: { readonly fresh?: boolean },
+  ) {
     const commonDir = yield* runGit(cwd, [
       "rev-parse",
       "--path-format=absolute",
@@ -1425,10 +1456,13 @@ export const make = Effect.gen(function* () {
     if (!commonDir.ok) return [];
     const file = path.join(commonDir.stdout, "gh-stack");
     const info = yield* fileSystem.stat(file).pipe(Effect.option);
-    if (Option.isNone(info)) return [];
+    if (Option.isNone(info)) {
+      stackFiles.delete(file);
+      return [];
+    }
     const stamp = `${Option.getOrUndefined(info.value.mtime)?.getTime() ?? 0}:${info.value.size}`;
     const cached = stackFiles.get(file);
-    if (cached?.stamp === stamp) return cached.stacks;
+    if (options?.fresh !== true && cached?.stamp === stamp) return cached.stacks;
     const text = yield* fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
     const stacks = localStacksOf(text);
     stackFiles.set(file, { stamp, stacks });
@@ -2009,11 +2043,614 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError(gitFailure("Could not create the worktree")));
   });
 
-  const provision = Effect.fn("WorkspaceService.provision")(function* (workspaceId: WorkspaceId) {
+  const writeBranchMergeBase = (cwd: string, branch: string, baseBranch: string) =>
+    runGit(cwd, ["config", `branch.${branch}.t3-merge-base`, baseBranch]);
+
+  const branchForProject = Effect.fn("WorkspaceService.branchForProject")(function* (
+    projectId: ProjectId,
+    city: string,
+  ) {
+    const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+    // The folder keeps the bare city; the branch follows the user's naming prefix.
+    return settings === null
+      ? city
+      : formatGeneratedBranchName(city, {
+          mode: "static",
+          prefix: resolveProjectSettings(settings, projectId).settings.branchNamePrefix,
+          instructions: "",
+        });
+  });
+
+  const requireSupportedGhStack = Effect.fn("WorkspaceService.requireSupportedGhStack")(function* (
+    cwd: string,
+  ) {
+    const version = yield* runGhStack(cwd, ["--version"], "20 seconds");
+    if (version.code !== 0) {
+      return yield* workspaceError(
+        "github-cli-unavailable",
+        "Stacking workspaces requires gh-stack 0.2.0 or newer. Install it with `gh extension install github/gh-stack`.",
+      );
+    }
+    if (!isGhStackVersionSupported(version.stdout)) {
+      return yield* workspaceError(
+        "github-cli-unavailable",
+        "Stacking workspaces requires gh-stack 0.2.0 or newer. Upgrade it with `gh extension upgrade stack`.",
+      );
+    }
+  });
+
+  const readStackParentPullRequest = Effect.fn("WorkspaceService.readStackParentPullRequest")(
+    function* (projectId: ProjectId, number: number) {
+      const stdout = yield* runGh(projectId, [
+        "pr",
+        "view",
+        String(number),
+        "--json",
+        "state,isCrossRepository,headRefName,baseRefName",
+      ]);
+      const pr = yield* decodeGhStackParentPullRequest(stdout).pipe(
+        Effect.mapError(unreadableGhOutput),
+      );
+      if (pr.state !== "OPEN") {
+        return yield* workspaceError(
+          "invalid-state",
+          `Pull request #${number} is ${pr.state.toLowerCase()}; stack on an open pull request instead.`,
+        );
+      }
+      if (pr.isCrossRepository) {
+        return yield* workspaceError(
+          "invalid-state",
+          `Pull request #${number} comes from a fork repository and cannot be stacked on locally.`,
+        );
+      }
+      return pr;
+    },
+  );
+
+  const queryFreshGithubStack = Effect.fn("WorkspaceService.queryFreshGithubStack")(function* (
+    projectId: ProjectId,
+    root: string,
+    number: number,
+  ) {
+    const repository = yield* githubRepositoryOf(projectId, root);
+    if (repository === null) {
+      return yield* workspaceError(
+        "github-cli-unavailable",
+        "Could not identify the GitHub repository for this project.",
+      );
+    }
+    const query = githubStacksQuery(repository, [number]);
+    if (query === null) {
+      return yield* workspaceError(
+        "github-cli-unavailable",
+        "Could not identify the GitHub repository for this project.",
+      );
+    }
+    const stdout = yield* runGh(projectId, ["api", "graphql", "-f", `query=${query}`]);
+    const parsed = parseGithubStacks(stdout);
+    if (Option.isNone(parsed)) return yield* unreadableGhOutput();
+    return parsed.value.get(number) ?? null;
+  });
+
+  const validateStackParent = Effect.fn("WorkspaceService.validateStackParent")(function* (
+    projectId: ProjectId,
+    root: string,
+    number: number,
+    options?: { readonly ignoreExistingBranch?: string },
+  ) {
+    yield* requireSupportedGhStack(root);
+    const pr = yield* readStackParentPullRequest(projectId, number);
+    const parent = pr.headRefName;
+    const localStacks = yield* readLocalStacks(root, { fresh: true });
+    const localParentStack = localStackOf(localStacks, parent);
+    if (localParentStack !== null) {
+      const topBranch = localParentStack.branches.at(-1);
+      if (topBranch !== parent && topBranch !== options?.ignoreExistingBranch) {
+        const parentIndex = localParentStack.branches.indexOf(parent);
+        const aboveBranch = localParentStack.branches[parentIndex + 1] ?? topBranch;
+        const labelFor = (branch: string) => {
+          const matched = snapshot().find(
+            (candidate) =>
+              candidate.projectId === projectId &&
+              isLive(candidate) &&
+              candidate.branch === branch &&
+              candidate.pullRequest !== null,
+          );
+          return matched?.pullRequest ? `#${matched.pullRequest.number}` : branch;
+        };
+        const aboveLabel = aboveBranch === undefined ? "another branch" : labelFor(aboveBranch);
+        const topLabel = topBranch === undefined ? null : labelFor(topBranch);
+        return yield* workspaceError(
+          "invalid-state",
+          topLabel !== null && topLabel !== aboveLabel
+            ? `#${number} already has ${aboveLabel} stacked on it. Stack on ${topLabel} instead.`
+            : `#${number} already has ${aboveLabel} stacked on it.`,
+        );
+      }
+    }
+    const githubStack = yield* queryFreshGithubStack(projectId, root, number);
+    let trunk = localParentStack?.trunk ?? pr.baseRefName;
+    let openLowerLayers: Array<string> = [];
+    if (githubStack !== null) {
+      if (localParentStack === null) trunk = githubStack.trunk;
+      const parentIndex = githubStack.layers.findIndex(
+        (layer) => layer.pullRequest?.number === number || layer.branch === parent,
+      );
+      if (parentIndex >= 0) {
+        const openAbove = githubStack.layers
+          .slice(parentIndex + 1)
+          .filter(
+            (layer) =>
+              layer.pullRequest?.state === "open" && layer.branch !== options?.ignoreExistingBranch,
+          );
+        if (openAbove.length > 0) {
+          const firstAbove = openAbove[0]!;
+          const topAbove = openAbove.at(-1)!;
+          const firstLabel =
+            firstAbove.pullRequest !== null
+              ? `#${firstAbove.pullRequest.number}`
+              : firstAbove.branch;
+          const topLabel =
+            topAbove.pullRequest !== null ? `#${topAbove.pullRequest.number}` : topAbove.branch;
+          return yield* workspaceError(
+            "invalid-state",
+            `#${number} already has ${firstLabel} stacked on it. Stack on ${topLabel}.`,
+          );
+        }
+        if (localParentStack === null) {
+          openLowerLayers = githubStack.layers
+            .slice(0, parentIndex)
+            .filter((layer) => layer.pullRequest?.state === "open")
+            .map((layer) => layer.branch)
+            .filter(
+              (branch) =>
+                branch !== trunk && branch !== parent && branch !== options?.ignoreExistingBranch,
+            );
+          const conflictingLower = openLowerLayers.find(
+            (branch) => localStackOf(localStacks, branch) !== null,
+          );
+          if (conflictingLower !== undefined) {
+            return yield* workspaceError(
+              "invalid-state",
+              `Lower layer ${conflictingLower} is already in a local stack. Track or sync the existing stack first before stacking on #${number}.`,
+            );
+          }
+        }
+      }
+    }
+    return { parent, trunk, openLowerLayers, localParentStack };
+  });
+
+  const ensureLocalBranchAligned = Effect.fn("WorkspaceService.ensureLocalBranchAligned")(
+    function* (
+      workspaceId: WorkspaceId,
+      root: string,
+      branchName: string,
+      options: { readonly requireAlignedWithOrigin: boolean; readonly allowLocalOnly?: boolean },
+    ) {
+      appendLog(workspaceId, `Fetching origin/${branchName}…\n`);
+      const fetched = yield* git
+        .fetchRemote({ cwd: root, remoteName: "origin", refName: branchName })
+        .pipe(Effect.option);
+      const remoteRef = `refs/remotes/origin/${branchName}`;
+      const localRef = `refs/heads/${branchName}`;
+      const localExists = (yield* runGit(root, ["rev-parse", "--verify", "--quiet", localRef])).ok;
+      const remoteExists = (yield* runGit(root, ["rev-parse", "--verify", "--quiet", remoteRef]))
+        .ok;
+      if (Option.isNone(fetched) || !remoteExists) {
+        if (options.allowLocalOnly === true && localExists) return;
+        return yield* workspaceError("git-failed", `Could not fetch origin/${branchName}.`);
+      }
+      if (!localExists) {
+        const created = yield* runGit(root, ["branch", "--track", branchName, remoteRef]);
+        if (!created.ok) {
+          return yield* workspaceError(
+            "git-failed",
+            `Could not create local branch ${branchName} from origin/${branchName}.`,
+          );
+        }
+        return;
+      }
+      const localIncludesRemote = (yield* runGit(root, [
+        "merge-base",
+        "--is-ancestor",
+        remoteRef,
+        localRef,
+      ])).ok;
+      if (localIncludesRemote) return;
+      const strictlyBehind = (yield* runGit(root, [
+        "merge-base",
+        "--is-ancestor",
+        localRef,
+        remoteRef,
+      ])).ok;
+      const holder = yield* checkedOutAt(root, branchName);
+      if (strictlyBehind && holder === null) {
+        const fastForwarded = yield* runGit(root, ["branch", "-f", branchName, remoteRef]);
+        if (!fastForwarded.ok) {
+          return yield* workspaceError(
+            "git-failed",
+            `Could not fast-forward local branch ${branchName} to origin/${branchName}.`,
+          );
+        }
+        return;
+      }
+      if (options.requireAlignedWithOrigin) {
+        return yield* workspaceError(
+          "invalid-state",
+          strictlyBehind
+            ? `Local branch ${branchName} is behind origin/${branchName} and checked out at ${holder}; pull or update it first.`
+            : `Local branch ${branchName} has diverged from origin/${branchName}; reconcile it first.`,
+        );
+      }
+    },
+  );
+
+  const resolveStackedBranchName = Effect.fn("WorkspaceService.resolveStackedBranchName")(
+    function* (workspace: Workspace, root: string, promptHint: string | undefined) {
+      if (workspace.branch !== null) return workspace.branch;
+      let chosen: string | null = null;
+      if (promptHint !== undefined && promptHint.trim().length > 0) {
+        const generated = yield* generateWorkspaceBranchName({
+          projectId: workspace.projectId,
+          cwd: root,
+          prompt: promptHint,
+        }).pipe(
+          Effect.provideService(TextGeneration.TextGeneration, textGeneration),
+          Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
+          Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
+          Effect.timeoutOption(STACK_BRANCH_NAME_TIMEOUT),
+          Effect.catchCause(() => Effect.succeed(Option.none<string | null>())),
+        );
+        const candidate = Option.getOrNull(generated);
+        if (candidate !== null) {
+          const validRef = (yield* runGit(root, ["check-ref-format", "--branch", candidate])).ok;
+          const existing = yield* listBranchNames(root);
+          if (validRef && !hasBranchCollision(existing, candidate)) {
+            chosen = candidate;
+          }
+        }
+      }
+      const branch = chosen ?? (yield* branchForProject(workspace.projectId, workspace.name));
+      yield* update(workspace.id, (record) => ({
+        ...record,
+        workspace: {
+          ...record.workspace,
+          branch,
+          linkedIssueBranch:
+            record.workspace.linkedIssueNumber === null
+              ? null
+              : (record.workspace.linkedIssueBranch ?? branch),
+        },
+      }));
+      return branch;
+    },
+  );
+
+  const provisionStack = Effect.fn("WorkspaceService.provisionStack")(function* (
+    workspace: Workspace,
+    root: string,
+    number: number,
+    promptHint: string | undefined,
+  ) {
+    const workspaceId = workspace.id;
+    const branch = yield* resolveStackedBranchName(workspace, root, promptHint);
+    const initialStacks = yield* readLocalStacks(root, { fresh: true });
+    if (localStackOf(initialStacks, branch) !== null) {
+      const parent =
+        workspace.baseRef ??
+        (yield* readStackParentPullRequest(workspace.projectId, number)).headRefName;
+      if (!(yield* exists(workspace.worktreePath))) {
+        appendLog(workspaceId, `Creating worktree ${workspace.worktreePath} on ${branch}…\n`);
+        yield* git
+          .createWorktree({ cwd: root, refName: branch, path: workspace.worktreePath })
+          .pipe(Effect.mapError(gitFailure("Could not create the worktree")));
+      }
+      yield* writeBranchMergeBase(workspace.worktreePath, branch, parent);
+      return { baseRef: parent, branch };
+    }
+
+    const { parent, trunk, openLowerLayers, localParentStack } = yield* validateStackParent(
+      workspace.projectId,
+      root,
+      number,
+      { ignoreExistingBranch: branch },
+    );
+
+    yield* ensureLocalBranchAligned(workspaceId, root, parent, {
+      requireAlignedWithOrigin: true,
+    });
+    if (localParentStack === null) {
+      yield* ensureLocalBranchAligned(workspaceId, root, trunk, {
+        requireAlignedWithOrigin: false,
+        allowLocalOnly: true,
+      });
+      for (const lower of openLowerLayers) {
+        yield* ensureLocalBranchAligned(workspaceId, root, lower, {
+          requireAlignedWithOrigin: false,
+        });
+      }
+    }
+
+    const freshStacks = yield* readLocalStacks(root, { fresh: true });
+    const currentLocalParentStack = localStackOf(freshStacks, parent);
+    const parentWorktree = yield* checkedOutAt(root, parent);
+    const parentInOtherWorktree =
+      parentWorktree !== null && !samePath(parentWorktree, workspace.worktreePath);
+
+    if (currentLocalParentStack === null) {
+      // 3a: parent is not in a local stack yet (standalone PR or GitHub-only stack).
+      if (!(yield* exists(workspace.worktreePath))) {
+        const branchExists = (yield* runGit(root, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/heads/${branch}`,
+        ])).ok;
+        appendLog(workspaceId, `Creating worktree ${workspace.worktreePath} on ${branch}…\n`);
+        yield* git
+          .createWorktree({
+            cwd: root,
+            refName: branchExists ? branch : parent,
+            ...(branchExists ? {} : { newRefName: branch, baseRefName: parent }),
+            path: workspace.worktreePath,
+          })
+          .pipe(Effect.mapError(gitFailure("Could not create the worktree")));
+      }
+      yield* writeBranchMergeBase(workspace.worktreePath, branch, parent);
+      const afterStacks = yield* readLocalStacks(root, { fresh: true });
+      if (localStackOf(afterStacks, branch) === null) {
+        appendLog(workspaceId, `Initializing gh stack on ${parent}…\n`);
+        const init = yield* runGhStack(
+          workspace.worktreePath,
+          ["init", "--base", trunk, ...openLowerLayers, parent, branch],
+          "1 minute",
+        );
+        if (init.code !== 0) {
+          return yield* workspaceError(
+            "git-failed",
+            init.stderr.trim().split("\n").at(-1) || "gh stack init failed.",
+          );
+        }
+      }
+    } else if (parentInOtherWorktree) {
+      // 3b: parent is in a local stack and checked out in another worktree W.
+      const parentWorkspace = snapshot().find(
+        (candidate) =>
+          candidate.id !== workspaceId &&
+          isLive(candidate) &&
+          samePath(candidate.worktreePath, parentWorktree),
+      );
+      const registerInParentWorktree = Effect.gen(function* () {
+        if (yield* gitOperationInProgress(parentWorktree)) {
+          return yield* workspaceError(
+            "invalid-state",
+            `Finish the git operation in progress on ${parent} first.`,
+          );
+        }
+        const headRef = yield* runGit(parentWorktree, ["symbolic-ref", "--quiet", "HEAD"]);
+        if (!headRef.ok || headRef.stdout !== `refs/heads/${parent}`) {
+          return yield* workspaceError(
+            "invalid-state",
+            `${parent} is no longer checked out at ${parentWorktree}.`,
+          );
+        }
+        const parentShaResult = yield* runGit(parentWorktree, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/heads/${parent}`,
+        ]);
+        if (!parentShaResult.ok || parentShaResult.stdout === "") {
+          return yield* workspaceError("git-failed", `Could not read ${parent}.`);
+        }
+        const parentSha = parentShaResult.stdout;
+        if (!(yield* exists(workspace.worktreePath))) {
+          const branchExists = (yield* runGit(root, [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            `refs/heads/${branch}`,
+          ])).ok;
+          appendLog(workspaceId, `Creating worktree ${workspace.worktreePath} on ${branch}…\n`);
+          yield* git
+            .createWorktree({
+              cwd: root,
+              refName: branchExists ? branch : parentSha,
+              ...(branchExists ? {} : { newRefName: branch, baseRefName: parent }),
+              path: workspace.worktreePath,
+            })
+            .pipe(Effect.mapError(gitFailure("Could not create the worktree")));
+        }
+        yield* writeBranchMergeBase(workspace.worktreePath, branch, parent);
+        const afterHeadRef = yield* runGit(parentWorktree, ["symbolic-ref", "--quiet", "HEAD"]);
+        const afterHeadSha = yield* runGit(parentWorktree, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "HEAD",
+        ]);
+        if (
+          !afterHeadRef.ok ||
+          afterHeadRef.stdout !== `refs/heads/${parent}` ||
+          !afterHeadSha.ok ||
+          afterHeadSha.stdout !== parentSha
+        ) {
+          return yield* workspaceError(
+            "invalid-state",
+            `${parent} changed while creating the stacked workspace; retry to finish stacking.`,
+          );
+        }
+        const afterStacks = yield* readLocalStacks(root, { fresh: true });
+        if (localStackOf(afterStacks, branch) === null) {
+          appendLog(workspaceId, `Adding ${branch} to gh stack on ${parent}…\n`);
+          const added = yield* runGhStack(parentWorktree, ["add", branch], "1 minute");
+          if (added.code !== 0) {
+            return yield* workspaceError(
+              "git-failed",
+              added.stderr.trim().split("\n").at(-1) || "gh stack add failed.",
+            );
+          }
+        }
+      });
+      if (parentWorkspace !== undefined) {
+        yield* locked(parentWorkspace.id, registerInParentWorktree);
+      } else {
+        yield* registerInParentWorktree;
+      }
+    } else {
+      // 3c: parent is in a local stack and not checked out in another worktree.
+      const removeIfStillOnParent = Effect.gen(function* () {
+        const head = yield* runGit(workspace.worktreePath, [
+          "symbolic-ref",
+          "--quiet",
+          "--short",
+          "HEAD",
+        ]);
+        if (!head.ok || head.stdout !== branch) {
+          // Direct git call: `git.removeWorktree` rejects live `creating` workspaces via ownership guard.
+          yield* runGit(root, ["worktree", "remove", "--force", "--", workspace.worktreePath]);
+        }
+      });
+      if (!(yield* exists(workspace.worktreePath))) {
+        appendLog(workspaceId, `Creating worktree ${workspace.worktreePath} on ${parent}…\n`);
+        yield* git
+          .createWorktree({ cwd: root, refName: parent, path: workspace.worktreePath })
+          .pipe(Effect.mapError(gitFailure("Could not create the worktree")));
+        appendLog(workspaceId, `Adding ${branch} to gh stack on ${parent}…\n`);
+        const added = yield* runGhStack(workspace.worktreePath, ["add", branch], "1 minute");
+        if (added.code !== 0) {
+          yield* removeIfStillOnParent;
+          return yield* workspaceError(
+            "git-failed",
+            added.stderr.trim().split("\n").at(-1) || "gh stack add failed.",
+          );
+        }
+        const head = yield* runGit(workspace.worktreePath, [
+          "symbolic-ref",
+          "--quiet",
+          "--short",
+          "HEAD",
+        ]);
+        if (!head.ok || head.stdout !== branch) {
+          const switched = yield* runGit(workspace.worktreePath, ["checkout", branch]);
+          if (!switched.ok) {
+            yield* removeIfStillOnParent;
+            return yield* workspaceError("git-failed", `Could not switch to ${branch}.`);
+          }
+        }
+      } else {
+        const head = yield* runGit(workspace.worktreePath, [
+          "symbolic-ref",
+          "--quiet",
+          "--short",
+          "HEAD",
+        ]);
+        if (head.ok && head.stdout === parent) {
+          const afterStacks = yield* readLocalStacks(root, { fresh: true });
+          if (localStackOf(afterStacks, branch) === null) {
+            appendLog(workspaceId, `Adding ${branch} to gh stack on ${parent}…\n`);
+            const added = yield* runGhStack(workspace.worktreePath, ["add", branch], "1 minute");
+            if (added.code !== 0) {
+              yield* removeIfStillOnParent;
+              return yield* workspaceError(
+                "git-failed",
+                added.stderr.trim().split("\n").at(-1) || "gh stack add failed.",
+              );
+            }
+          }
+          const afterHead = yield* runGit(workspace.worktreePath, [
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "HEAD",
+          ]);
+          if (!afterHead.ok || afterHead.stdout !== branch) {
+            const switched = yield* runGit(workspace.worktreePath, ["checkout", branch]);
+            if (!switched.ok) {
+              yield* removeIfStillOnParent;
+              return yield* workspaceError("git-failed", `Could not switch to ${branch}.`);
+            }
+          }
+        } else if (head.ok && head.stdout === branch) {
+          const afterStacks = yield* readLocalStacks(root, { fresh: true });
+          if (localStackOf(afterStacks, branch) === null) {
+            const status = yield* runGit(workspace.worktreePath, ["status", "--porcelain"]);
+            if (!status.ok || status.stdout !== "") {
+              return yield* workspaceError(
+                "uncommitted-changes",
+                "Commit or stash uncommitted changes before retrying stack registration.",
+              );
+            }
+            const toParent = yield* runGit(workspace.worktreePath, ["checkout", parent]);
+            if (!toParent.ok) {
+              return yield* workspaceError(
+                "git-failed",
+                `Could not switch to ${parent} to register stack.`,
+              );
+            }
+            appendLog(workspaceId, `Adding ${branch} to gh stack on ${parent}…\n`);
+            const added = yield* runGhStack(workspace.worktreePath, ["add", branch], "1 minute");
+            const backToBranch = yield* runGit(workspace.worktreePath, ["checkout", branch]);
+            if (added.code !== 0) {
+              if (!backToBranch.ok) yield* removeIfStillOnParent;
+              return yield* workspaceError(
+                "git-failed",
+                added.stderr.trim().split("\n").at(-1) || "gh stack add failed.",
+              );
+            }
+            if (!backToBranch.ok) {
+              yield* removeIfStillOnParent;
+              return yield* workspaceError("git-failed", `Could not switch back to ${branch}.`);
+            }
+          }
+        }
+      }
+      yield* writeBranchMergeBase(workspace.worktreePath, branch, parent);
+    }
+
+    return { baseRef: parent, branch };
+  });
+
+  const provision = Effect.fn("WorkspaceService.provision")(function* (
+    workspaceId: WorkspaceId,
+    options?: { readonly promptHint?: string },
+  ) {
     const { workspace } = yield* get(workspaceId);
     const project = yield* loadProject(workspace.projectId);
     const root = project.workspaceRoot;
-    if (!(yield* exists(workspace.worktreePath))) {
+    if (workspace.checkout.type === "stack") {
+      const { baseRef, branch } = yield* provisionStack(
+        workspace,
+        root,
+        workspace.checkout.number,
+        options?.promptHint,
+      );
+      yield* update(workspaceId, (record) => ({
+        ...record,
+        workspace: {
+          ...record.workspace,
+          baseRef,
+          targetRef: baseRef,
+          branch,
+          linkedIssueBranch:
+            record.workspace.linkedIssueNumber === null
+              ? null
+              : (record.workspace.linkedIssueBranch ?? branch),
+        },
+      }));
+      const firstChat = workspace.setupTerminal?.threadId;
+      if (firstChat !== undefined) {
+        yield* threads
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`fork-workspace-branch:${workspaceId}`),
+            threadId: firstChat,
+            branch,
+          })
+          .pipe(Effect.ignore);
+      }
+    } else if (!(yield* exists(workspace.worktreePath))) {
       const baseRef = workspace.baseRef ?? (yield* resolveDefaultBranch(root));
       const checkout = workspace.checkout;
       let branch = workspace.branch;
@@ -2088,6 +2725,16 @@ export const make = Effect.gen(function* () {
     }
     yield* recordRealPath(workspace);
     yield* setStatus(workspaceId, "ready", { pendingOperation: null, error: null });
+    if (workspace.checkout.type === "stack") {
+      stackFiles.clear();
+      stackViews.clear();
+      const readyInProject = snapshot().filter(
+        (candidate) => candidate.projectId === workspace.projectId && candidate.status === "ready",
+      );
+      yield* refreshProjectStacks(workspace.projectId, readyInProject).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("workspace stacks not read", { cause })),
+      );
+    }
     const setupOk = yield* runScript(workspaceId, "setup");
     // Chats' first turns wait on this (`forkWorkspaceSetupSettled`), so they run after setup.
     yield* update(workspaceId, (record) => ({
@@ -2175,6 +2822,10 @@ export const make = Effect.gen(function* () {
     createLock.withPermits(1)(
       Effect.gen(function* () {
         const project = yield* loadProject(projectId);
+        const stackParentInfo =
+          checkout?.type === "stack"
+            ? yield* validateStackParent(projectId, project.workspaceRoot, checkout.number)
+            : null;
         const branchToCheckOut =
           checkout?.type === "branch"
             ? checkout.branch
@@ -2221,6 +2872,7 @@ export const make = Effect.gen(function* () {
             branches.has(`origin/${branchFor(candidate)}`) ||
             folders.has(candidate),
         );
+        const resolvedBaseRef = stackParentInfo?.parent ?? baseRef ?? null;
         const workspace: Workspace = {
           id: WorkspaceId.make(yield* newId),
           projectId,
@@ -2229,12 +2881,12 @@ export const make = Effect.gen(function* () {
           branch:
             checkout?.type === "branch"
               ? checkout.branch
-              : checkout?.type === "pullRequest"
+              : checkout?.type === "pullRequest" || checkout?.type === "stack"
                 ? null
                 : branchFor(name),
           detachedHead: null,
-          baseRef: baseRef ?? null,
-          targetRef: baseRef ?? null,
+          baseRef: resolvedBaseRef,
+          targetRef: resolvedBaseRef,
           status: "creating",
           pendingOperation: "create",
           error: null,
@@ -2272,7 +2924,14 @@ export const make = Effect.gen(function* () {
             .startIssue({ projectId, number: linkedIssueNumber })
             .pipe(Effect.forkIn(backgroundScope));
         }
-        yield* fork(workspace.id, "Creating the workspace", provision(workspace.id));
+        yield* fork(
+          workspace.id,
+          "Creating the workspace",
+          provision(
+            workspace.id,
+            firstMessage === undefined ? undefined : { promptHint: firstMessage.text },
+          ),
+        );
         if (firstMessage !== undefined && setupThreadId !== undefined) {
           // The workspace exists either way; without the chat, the client keeps the prompt.
           yield* startFirstChat(workspace, setupThreadId, firstMessage).pipe(

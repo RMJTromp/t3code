@@ -237,6 +237,7 @@ function ProjectComposer({
     "";
   const [pickedBaseRef, setPickedBaseRef] = useState<string | null>(null);
   const baseRef = pickedBaseRef ?? defaultBranch;
+  const targetBranch = checkout?.type === "stack" ? checkout.headBranch : baseRef;
   const [startFromOrigin, setStartFromOrigin] = useState(
     projectSettings.newWorktreesStartFromOrigin,
   );
@@ -285,10 +286,12 @@ function ProjectComposer({
         ? { type: "new", startFromOrigin: startFromOrigin || baseIsRemote }
         : checkout.type === "branch"
           ? { type: "branch", branch: checkout.branch }
-          : { type: "pullRequest", number: checkout.number };
+          : checkout.type === "stack"
+            ? { type: "stack", number: checkout.number }
+            : { type: "pullRequest", number: checkout.number };
     setCreating(true);
     const workspace = await createWorkspace(environmentId, project.id, {
-      ...(localBase.length > 0 ? { baseRef: localBase } : {}),
+      ...(checkout?.type !== "stack" && localBase.length > 0 ? { baseRef: localBase } : {}),
       checkout: checkoutInput,
       prompt,
       // Only chips still in the prompt; a deleted chip leaves its record behind.
@@ -310,11 +313,11 @@ function ProjectComposer({
         <TargetBranchPicker
           environmentId={environmentId}
           cwd={project.workspaceRoot}
-          value={baseRef}
+          value={targetBranch}
           onValueChange={setPickedBaseRef}
           startFromOrigin={startFromOrigin}
           onStartFromOriginChange={setStartFromOrigin}
-          disabled={creating}
+          disabled={creating || checkout?.type === "stack"}
         />
         <div className="ml-auto min-w-0">
           <CheckoutPicker

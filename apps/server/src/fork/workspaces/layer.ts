@@ -12,10 +12,11 @@ import * as Stream from "effect/Stream";
 
 import * as ProcessRunner from "../../processRunner.ts";
 import * as InboxService from "../inbox/InboxService.ts";
+import { GhStackInstallLayer } from "./ghStackInstall.ts";
 import * as WorkspaceService from "./WorkspaceService.ts";
 import * as WorkspaceStore from "./WorkspaceStore.ts";
 
-export const ForkWorkspaceLayer = WorkspaceService.layer.pipe(
+export const ForkWorkspaceLayer = Layer.merge(WorkspaceService.layer, GhStackInstallLayer).pipe(
   Layer.provideMerge(InboxService.layer),
   Layer.provide(WorkspaceStore.layer),
   Layer.provide(ProcessRunner.layer),

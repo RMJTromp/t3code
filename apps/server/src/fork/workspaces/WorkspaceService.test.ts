@@ -601,6 +601,7 @@ describe("WorkspaceService", () => {
         setup: 'echo "from settings"',
         archive: "",
         scripts: [{ id: "dev", name: "Dev", command: "sleep 0.5; echo dev-ran" }],
+        targetBranch: "",
       });
       const created = yield* service.create({
         projectId: fixture.projectId,
@@ -717,6 +718,108 @@ describe("WorkspaceService", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.live("starts from the project's target branch when none is chosen", () => {
+    const fixture = makeFixture();
+    git(fixture.root, "checkout", "-b", "dev");
+    NodeFS.writeFileSync(NodePath.join(fixture.root, "dev.txt"), "dev");
+    git(fixture.root, "add", ".");
+    git(fixture.root, "commit", "-m", "dev");
+    git(fixture.root, "checkout", "main");
+    // A remote-only target branch and an origin/-prefixed spelling.
+    git(fixture.root, "remote", "add", "origin", fixture.root);
+    git(fixture.root, "update-ref", "refs/remotes/origin/release", "dev");
+    return Effect.gen(function* () {
+      const service = yield* WorkspaceService.make;
+      yield* service.setProjectScripts({
+        projectId: fixture.projectId,
+        setup: "",
+        archive: "",
+        scripts: [],
+        targetBranch: "dev",
+      });
+      // An older client omitting targetBranch keeps the stored value.
+      const preserved = yield* service.setProjectScripts({
+        projectId: fixture.projectId,
+        setup: "echo hi",
+        archive: "",
+        scripts: [],
+      });
+      assert.equal(preserved.targetBranch, "dev");
+
+      const created = yield* service.create({
+        projectId: fixture.projectId,
+        checkout: { type: "new", startFromOrigin: false },
+      });
+      const ready = yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === created.id && workspace.status === "ready",
+      );
+      assert.equal(ready.baseRef, "dev");
+      assert.isTrue(NodeFS.existsSync(NodePath.join(ready.worktreePath, "dev.txt")));
+
+      // Remote-only target configured with an origin/ prefix still starts and stores a bare baseRef.
+      yield* service.setProjectScripts({
+        projectId: fixture.projectId,
+        setup: "",
+        archive: "",
+        scripts: [],
+        targetBranch: "origin/release",
+      });
+      const remoteOnly = yield* service.create({
+        projectId: fixture.projectId,
+        checkout: { type: "new", startFromOrigin: false },
+      });
+      const remoteReady = yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === remoteOnly.id && workspace.status === "ready",
+      );
+      assert.equal(remoteReady.baseRef, "release");
+      assert.isTrue(NodeFS.existsSync(NodePath.join(remoteReady.worktreePath, "dev.txt")));
+
+      // A missing or non-branch target (such as HEAD) fails with a clear message pointing to Settings.
+      yield* service.setProjectScripts({
+        projectId: fixture.projectId,
+        setup: "",
+        archive: "",
+        scripts: [],
+        targetBranch: "HEAD",
+      });
+      const missing = yield* service.create({
+        projectId: fixture.projectId,
+        checkout: { type: "new", startFromOrigin: false },
+      });
+      const failed = yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === missing.id && workspace.status === "failed",
+      );
+      assert.include(failed.error ?? "", 'Default target branch "HEAD"');
+
+      // A missing configured target does not block checking out a pull request.
+      const pr = yield* service.create({
+        projectId: fixture.projectId,
+        checkout: { type: "pullRequest", number: 42 },
+      });
+      const prReady = yield* awaitWorkspace(
+        service,
+        (workspace) => workspace.id === pr.id && workspace.status === "ready",
+      );
+      assert.equal(prReady.branch, "pr-42");
+      assert.equal(prReady.baseRef, "main");
+      assert.equal(prReady.targetRef, "main");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        WorkspaceStore.layer.pipe(
+          Layer.provideMerge(
+            overriding(GitWorkflowService.GitWorkflowService, {
+              remoteExists: () => Effect.succeed(true),
+            }).pipe(Layer.provideMerge(servicesLayer(fixture))),
+          ),
+        ),
+      ),
     );
   });
 

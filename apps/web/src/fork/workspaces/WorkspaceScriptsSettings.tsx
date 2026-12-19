@@ -8,75 +8,103 @@ import { Input } from "../../components/ui/input";
 import { randomUUID } from "../../lib/utils";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BashEditor } from "./BashEditor";
-import { forkWorkspaceEnvironment, useProjectWorkspaceScripts } from "./state";
+import { forkWorkspaceEnvironment, useProjectWorkspaceScriptsState } from "./state";
 
 const AUTOSAVE_DELAY_MS = 600;
 
 type ScriptsDraft = Omit<ProjectWorkspaceScripts, "projectId">;
 
-/** One project's workspace setup, archive, and extra scripts. */
+/** One project's workspace target branch, setup, archive, and extra scripts. */
 export function WorkspaceScriptsSettings({
   projects,
 }: {
   projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>;
 }) {
   const primary = projects[0];
-  if (primary === undefined) return null;
+  const { loaded, scripts } = useProjectWorkspaceScriptsState(
+    primary?.environmentId ?? null,
+    primary?.id ?? null,
+  );
+  if (primary === undefined || !loaded) return null;
   return (
     <WorkspaceScriptsEditor
       key={`${primary.environmentId}:${primary.id}`}
-      primary={primary}
+      saved={scripts}
       projects={projects}
     />
   );
 }
 
 function WorkspaceScriptsEditor({
-  primary,
+  saved,
   projects,
 }: {
-  primary: { readonly environmentId: EnvironmentId; readonly id: ProjectId };
+  saved: ScriptsDraft;
   projects: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly id: ProjectId }>;
 }) {
-  const saved = useProjectWorkspaceScripts(primary.environmentId, primary.id);
   const command = useAtomCommand(forkWorkspaceEnvironment.command);
   // Null while nothing is unsaved, so updates from other devices show through.
   const [draft, setDraft] = useState<ScriptsDraft | null>(null);
   const [saving, setSaving] = useState(false);
-  const pending = useRef<{ timer: number; value: ScriptsDraft } | null>(null);
+  const saveState = useRef<{
+    draft: ScriptsDraft | null;
+    timer: number | null;
+    queued: ScriptsDraft | null;
+    inFlight: boolean;
+  }>({ draft: null, timer: null, queued: null, inFlight: false });
   const shown: ScriptsDraft = draft ?? saved;
 
-  const save = async (value: ScriptsDraft) => {
-    pending.current = null;
+  const drainSave = async () => {
+    const state = saveState.current;
+    if (state.inFlight) return;
+    state.inFlight = true;
     setSaving(true);
-    await Promise.all(
-      projects.map((project) =>
-        command({
-          environmentId: project.environmentId,
-          input: { type: "setProjectScripts", scripts: { ...value, projectId: project.id } },
-        }),
-      ),
-    );
-    setSaving(false);
-    // Keep the draft if more edits arrived while this save was in flight.
-    if (pending.current === null) setDraft(null);
+    let failed: ScriptsDraft | null = null;
+    try {
+      while (state.queued !== null) {
+        const value = state.queued;
+        state.queued = null;
+        failed = value;
+        const results = await Promise.all(
+          projects.map((project) =>
+            command({
+              environmentId: project.environmentId,
+              input: { type: "setProjectScripts", scripts: { ...value, projectId: project.id } },
+            }),
+          ),
+        );
+        if (results.every((result) => result._tag === "Success")) failed = null;
+      }
+    } finally {
+      state.inFlight = false;
+      setSaving(false);
+      if (failed !== null) {
+        // Keep the unsaved value so blur or leaving retries instead of dropping it.
+        state.queued = failed;
+      } else if (state.timer === null && state.queued === null) {
+        state.draft = null;
+        setDraft(null);
+      }
+    }
   };
 
   const flush = () => {
-    const queued = pending.current;
-    if (queued === null) return;
-    window.clearTimeout(queued.timer);
-    void save(queued.value);
+    const state = saveState.current;
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer);
+      state.timer = null;
+      if (state.draft !== null) state.queued = state.draft;
+    }
+    if (state.queued !== null) void drainSave();
   };
 
   const edit = (change: (current: ScriptsDraft) => ScriptsDraft) => {
-    const next = change(shown);
+    const state = saveState.current;
+    const next = change(state.draft ?? saved);
+    state.draft = next;
     setDraft(next);
-    if (pending.current) window.clearTimeout(pending.current.timer);
-    pending.current = {
-      value: next,
-      timer: window.setTimeout(() => void save(next), AUTOSAVE_DELAY_MS),
-    };
+    if (state.timer !== null) window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(flush, AUTOSAVE_DELAY_MS);
   };
 
   const flushOnLeave = useEffectEvent(flush);
@@ -86,12 +114,24 @@ function WorkspaceScriptsEditor({
   return (
     <SettingsSection
       id="workspace-scripts"
-      title="Workspace scripts"
+      title="Workspaces"
       titleAction={
         saving ? <span className="text-muted-foreground/60 text-xs">Saving…</span> : null
       }
     >
       <div className="flex flex-col gap-5 px-3 py-3 sm:px-4">
+        <ScriptField label="Default target branch">
+          <Input
+            aria-label="Default target branch"
+            placeholder="Repository default"
+            value={shown.targetBranch}
+            onChange={(event) => {
+              const targetBranch = event.target.value;
+              edit((current) => ({ ...current, targetBranch }));
+            }}
+            onBlur={flush}
+          />
+        </ScriptField>
         <ScriptField label="Setup script">
           <BashEditor
             label="Setup script"

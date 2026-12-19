@@ -165,11 +165,15 @@ Once the pull request merges, T3 Code settles the workspace's chats and archives
 running its archive script, within about five minutes. It waits while an agent is still working,
 and leaves the workspace alone if it has uncommitted files.
 
-## Workspace scripts
+## Workspaces
 
 Hover a repository in the sidebar and click its cog, or open **Settings → Projects** and pick the
-repository, to reach **Workspace scripts**. Each project has its own.
+repository, to reach **Workspaces**. Each project has its own.
 
+- **Default target branch** is the branch new workspaces start from and merge in, such as `dev`.
+  Left empty, it is the repository's default branch. The new-workspace composer can still pick
+  another. Behind counts and merge-in track `origin/<branch>`, so a local-only branch can start
+  workspaces while updates wait until it is pushed.
 - **Setup script** runs once when a workspace is created or restored, in a terminal that opens in
   the right panel. Only your script's output shows there.
 - **Archive script** runs before a workspace's folder is removed.

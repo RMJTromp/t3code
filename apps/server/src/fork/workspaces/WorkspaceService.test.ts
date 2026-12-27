@@ -2037,7 +2037,7 @@ describe("WorkspaceService", () => {
     },
   );
 
-  it.effect("fetches every target and branch even when the remote deleted one branch", () => {
+  it.effect("fetches the target branch even when the remote deleted a workspace's branch", () => {
     const fixture = makeFixture();
     const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
     git(remote, "init", "--bare", "--initial-branch=main");
@@ -2099,7 +2099,7 @@ describe("WorkspaceService", () => {
       git(fixture.root, "remote", "add", "origin", "https://github.com/o/r.git");
       git(fixture.root, "push", "origin", "main");
       const paths = Object.fromEntries(
-        ["oslo", "lima"].map((name) => {
+        ["oslo", "zurich"].map((name) => {
           const worktree = NodePath.join(fixture.root, name);
           git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
           git(worktree, "push", "-u", "origin", "HEAD");
@@ -2124,7 +2124,7 @@ describe("WorkspaceService", () => {
       });
       const nodes = [
         mergedInAnotherOwnersFork,
-        node({ number: 7, state: "OPEN", headRefName: "fork/lima" }),
+        node({ number: 7, state: "OPEN", headRefName: "fork/zurich" }),
       ];
       const answer = JSON.stringify({
         data: {
@@ -2146,7 +2146,7 @@ describe("WorkspaceService", () => {
           '  "repo view") echo "https://github.com/o/r" ;;',
           '  "api graphql")',
           '    case "$*" in',
-          `      *headRefName*) echo '${answer}' ;;`,
+          `      *"pullRequests(headRefName"*) echo batch >> "${calls}"; echo '${answer}' ;;`,
           `      *) echo '{"data":{"repository":{}}}' ;;`,
           "    esac ;;",
           "  *) exit 1 ;;",
@@ -2161,7 +2161,7 @@ describe("WorkspaceService", () => {
       };
       return Effect.gen(function* () {
         const store = yield* WorkspaceStore.WorkspaceStore;
-        for (const name of ["oslo", "lima"]) {
+        for (const name of ["oslo", "zurich"]) {
           yield* store.save(
             storedWorkspace(fixture, name, { worktreePath: paths[name]!, behindBy: 0 }),
           );
@@ -2170,7 +2170,7 @@ describe("WorkspaceService", () => {
 
         yield* awaitWorkspace(
           service,
-          (workspace) => workspace.id === "ws-lima" && workspace.pullRequest?.number === 7,
+          (workspace) => workspace.id === "ws-zurich" && workspace.pullRequest?.number === 7,
         );
         yield* service.autoUpdateFromBase;
 
@@ -2179,6 +2179,7 @@ describe("WorkspaceService", () => {
         assert.isNull(oslo?.pullRequest);
         const asked = NodeFS.readFileSync(calls, "utf8").split("\n");
         assert.notInclude(asked, "pr view");
+        assert.equal(asked.filter((call) => call === "batch").length, 1);
       }).pipe(
         Effect.ensuring(Effect.sync(restorePath)),
         Effect.scoped,

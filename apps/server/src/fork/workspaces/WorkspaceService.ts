@@ -1174,7 +1174,8 @@ export const make = Effect.gen(function* () {
         if (current.status !== "ready") {
           return yield* workspaceError("invalid-state", "Wait for the workspace to be ready.");
         }
-        const pr = yield* recentPullRequestOf(current, { fresh: auto === null });
+        const checked = auto === null ? yield* checkedPullRequestOf(current) : undefined;
+        const pr = checked ?? (yield* recentPullRequestOf(current));
         const workspace = yield* followPullRequestBase(current, pr);
         const baseRef = workspace.baseRef;
         if (baseRef === null) {
@@ -1222,6 +1223,13 @@ export const make = Effect.gen(function* () {
             : yield* withGitCheckoutLease(
                 cwd,
                 Effect.gen(function* () {
+                  const head = yield* runGit(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+                  if (!head.ok || head.stdout !== workspace.branch) {
+                    return yield* workspaceError(
+                      "invalid-state",
+                      "The checked-out branch changed; try again.",
+                    );
+                  }
                   if (yield* gitOperationInProgress(cwd)) {
                     return yield* workspaceError(
                       "invalid-state",
@@ -1246,7 +1254,8 @@ export const make = Effect.gen(function* () {
                       "Files changed during the update.",
                     );
                   }
-                  const push = isOpen(pr) && clean && !(yield* hasUnpushedCommits(cwd));
+                  const push =
+                    checked !== null && isOpen(pr) && clean && !(yield* hasUnpushedCommits(cwd));
                   const agent = auto === null || (auto.agent && push);
                   let outcome: WorkspaceUpdateOutcome = "up-to-date";
                   let mergedBase = false;
@@ -1413,6 +1422,16 @@ export const make = Effect.gen(function* () {
     pullRequestLookups.set(workspace.id, { at, branch: workspace.branch, pr });
     yield* showPullRequest(workspace.id, workspace.branch, pr);
   });
+  /** Asks gh now; null when gh could not tell, never a cached answer. */
+  const checkedPullRequestOf = Effect.fn("WorkspaceService.checkedPullRequestOf")(function* (
+    workspace: Workspace,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const { pr, known } = yield* pullRequestOf(workspace);
+    if (!known) return null;
+    yield* rememberPullRequest(workspace, now, pr);
+    return pr;
+  });
   const recentPullRequestOf = Effect.fn("WorkspaceService.recentPullRequestOf")(function* (
     workspace: Workspace,
     options?: { readonly fresh?: boolean },
@@ -1426,10 +1445,7 @@ export const make = Effect.gen(function* () {
     ) {
       return cached.pr;
     }
-    const { pr, known } = yield* pullRequestOf(workspace);
-    if (!known) return cached?.pr ?? pr;
-    yield* rememberPullRequest(workspace, now, pr);
-    return pr;
+    return (yield* checkedPullRequestOf(workspace)) ?? cached?.pr ?? Option.none();
   });
 
   const pullRequestBatchRetryAt = new Map<ProjectId, number>();
@@ -1543,10 +1559,11 @@ export const make = Effect.gen(function* () {
     ) {
       return;
     }
-    const updated = yield* update(workspaceId, (record) => ({
-      ...record,
-      workspace: { ...record.workspace, ...shown },
-    }));
+    const updated = yield* update(workspaceId, (record) =>
+      record.workspace.branch === branch
+        ? { ...record, workspace: { ...record.workspace, ...shown } }
+        : record,
+    );
     const opened =
       shown.pullRequest?.state === "open" &&
       !(
@@ -1614,7 +1631,7 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.ignore);
       steps.removed = { result, pullRequestNumber: added.pullRequestNumber };
     }
-    if (desired !== null && !sameReference(added, desired)) {
+    if (desired !== null && !sameReference(added, desired) && steps.removed?.result !== "failed") {
       const result = yield* inbox.value.addClosingReference({
         projectId,
         number: desired.issueNumber,
@@ -1866,13 +1883,15 @@ export const make = Effect.gen(function* () {
           !remoteMoved &&
           !(yield* mergesCleanly(cwd, baseRemoteRef));
     autoUpdatedTo.set(workspace.id, attempt);
-    autoMergedAt.set(workspace.id, now);
     if (nothingToDo) return;
+    autoMergedAt.set(workspace.id, now);
     // A merge moves the target ahead of the branch, often before the cache sees it merged;
     // merging that target back in would push to a finished branch.
-    const pr = Option.isSome(cached)
-      ? yield* recentPullRequestOf(workspace, { fresh: true })
-      : cached;
+    const pr = Option.isSome(cached) ? yield* checkedPullRequestOf(workspace) : cached;
+    if (pr === null) {
+      autoUpdatedTo.delete(workspace.id);
+      return;
+    }
     if (finished(pr)) return;
     behindSince.delete(workspace.id);
     const retryLater = Effect.sync(() => autoUpdatedTo.delete(workspace.id));
@@ -2301,7 +2320,13 @@ export const make = Effect.gen(function* () {
   });
 
   const updateLayer = Effect.fn("WorkspaceService.updateLayer")(function* (workspace: Workspace) {
-    const pr = yield* recentPullRequestOf(workspace, { fresh: true });
+    const pr = yield* checkedPullRequestOf(workspace);
+    if (pr === null) {
+      return yield* workspaceError(
+        "git-failed",
+        "Could not check this branch's pull request; try again.",
+      );
+    }
     if (finished(pr)) {
       return yield* workspaceError(
         "invalid-state",
@@ -3918,9 +3943,7 @@ export const make = Effect.gen(function* () {
           ? yield* returnIssueOf(left)
           : undefined);
       const target = linked === null ? undefined : synced[0]?.added;
-      const removals = (linked === null ? synced : synced.slice(1)).flatMap(({ removed }) =>
-        removed === undefined ? [] : [removed],
-      );
+      const removals = synced.flatMap(({ removed }) => (removed === undefined ? [] : [removed]));
       const removalFailed = removals.find(({ result }) => result === "failed");
       const removal = removals.find(({ result }) => result === "removed");
       const pullRequestLink: PullRequestLinkResult | undefined =

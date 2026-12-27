@@ -1276,6 +1276,13 @@ describe("WorkspaceService", () => {
       assert.isUndefined(yield* link(keywordClosed, lima));
       assert.isUndefined(yield* link(keywordClosed, null));
       assert.deepEqual(takeWrites(), [`add #${keywordClosed} ${url(20)}`]);
+
+      assert.deepEqual(yield* link(7, oslo), { outcome: "linked", pullRequestNumber: 10 });
+      failRemoval = true;
+      assert.deepEqual(yield* link(8, oslo), { outcome: "unlink-failed", pullRequestNumber: 10 });
+      assert.deepEqual(takeWrites(), [`add #7 ${url(10)}`, `remove #7 ${url(10)}`]);
+      assert.deepEqual(yield* link(8, oslo), { outcome: "linked", pullRequestNumber: 10 });
+      assert.deepEqual(takeWrites(), [`add #8 ${url(10)}`, `remove #7 ${url(10)}`]);
     }).pipe(
       Effect.provideService(InboxService.InboxService, {
         startIssue: () => Effect.succeed("unchanged" as const),

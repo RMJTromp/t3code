@@ -17,6 +17,7 @@ import { toastManager } from "../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { BrailleSpinner } from "./BrailleSpinner";
 import { workspaceBranchLabel } from "./logic";
 import { forkWorkspaceEnvironment } from "./state";
 import { useOpenWorkspace } from "./useOpenWorkspace";
@@ -57,7 +58,13 @@ function useUpdateFromBase() {
     }
     const name = workspaceBranchLabel(workspace);
     if (result.value.stacked === true && result.value.update === "updated") {
-      toastManager.add({ type: "success", title: `Rebased ${name} onto origin/${baseRef}` });
+      toastManager.add({
+        type: "success",
+        title:
+          result.value.pushed === true
+            ? `Rebased ${name} onto origin/${baseRef}`
+            : `Pulled the latest ${workspace.name}`,
+      });
       return;
     }
     if (result.value.update === "updated") {
@@ -89,16 +96,25 @@ function useUpdateFromBase() {
       return;
     }
     // No chat to copy a model from: the prompt waits in a draft for the user to send.
+    const after = result.value.workspace ?? workspace;
+    const next =
+      after.baseRef !== null &&
+      (source.remote !== "origin" || source.branch !== after.baseRef) &&
+      (after.behindBy ?? 0) > 0
+        ? { remote: "origin", branch: after.baseRef }
+        : undefined;
     const opened = await newChat(environmentId, workspace);
     if (opened === null) return;
-    useComposerDraftStore
-      .getState()
-      .setPrompt(
-        opened.draftId,
-        result.value.stacked === true
-          ? workspaceStackRebasePrompt({ branch: name, parent: source.branch, autonomous: false })
-          : workspaceMergePrompt(source, { push: false, autonomous: false }),
-      );
+    useComposerDraftStore.getState().setPrompt(
+      opened.draftId,
+      result.value.stacked === true
+        ? workspaceStackRebasePrompt({ branch: name, parent: source.branch, autonomous: false })
+        : workspaceMergePrompt(source, {
+            push: false,
+            autonomous: false,
+            ...(next === undefined ? {} : { next }),
+          }),
+    );
     toastManager.add({
       type: "info",
       title: `${sourceRef} conflicts with ${name}`,
@@ -129,24 +145,71 @@ function stackBehindLabel(workspace: Workspace): string | null {
   const base = workspace.behindBy ?? 0;
   if (workspace.diverged)
     return `${workspace.branch} and its remote have both changed. Reconcile them first.`;
-  if (remote > 0) return `${commits(remote)} on its remote this branch lacks. Pull them first.`;
+  if (remote > 0) return `${commits(remote)} on its remote this branch lacks. Click to pull them.`;
   if (base === 0 || workspace.baseRef === null) return null;
   return `${commits(base)} new on origin/${workspace.baseRef}. Click to rebase onto it.`;
 }
 
-/** Shows how far the branch trails its own remote and origin's target branch; a click updates it. */
+function syncLabel(workspace: Workspace, mergeAgentWorking: boolean): string | null {
+  const sync = workspace.syncing;
+  if (sync === null) return mergeAgentWorking ? "Resolving conflicts…" : null;
+  const ref = `${sync.source.remote}/${sync.source.branch}`;
+  if (sync.action === "pull") return `Pulling ${ref}…`;
+  if (sync.action === "merge") return `Merging ${ref}…`;
+  return `Rebasing onto ${ref}…`;
+}
+
+/**
+ * Shows how far the branch trails its own remote and origin's target branch; a click updates it.
+ * While a sync changes its files, or its merge chat resolves a conflict, it says so instead.
+ */
 export function UpdateFromBaseButton({
   environmentId,
   workspace,
+  mergeAgentWorking,
 }: {
   environmentId: EnvironmentId;
   workspace: Workspace;
+  mergeAgentWorking: boolean;
 }) {
   const updateFromBase = useUpdateFromBase();
+  const { openThread } = useOpenWorkspace();
   const [updating, setUpdating] = useState(false);
+  if (workspace.status !== "ready") return null;
+  const syncing = syncLabel(workspace, mergeAgentWorking);
+  if (syncing !== null) {
+    const mergeAgentThreadId = workspace.syncing === null ? workspace.mergeAgentThreadId : null;
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            mergeAgentThreadId === null ? (
+              <span
+                role="status"
+                aria-label={syncing}
+                className="relative inline-flex shrink-0 items-center px-1"
+              />
+            ) : (
+              <Button
+                size="micro"
+                variant="ghost-muted"
+                aria-label={syncing}
+                onClick={() => void openThread(environmentId, mergeAgentThreadId)}
+              />
+            )
+          }
+        >
+          <span aria-hidden className="inline-flex">
+            <BrailleSpinner className="text-xs" />
+          </span>
+        </TooltipTrigger>
+        <TooltipPopup side="top">{syncing}</TooltipPopup>
+      </Tooltip>
+    );
+  }
   const behindBy = (workspace.behindBy ?? 0) + (workspace.behindRemoteBy ?? 0);
   const label = behindLabel(workspace);
-  if (label === null || workspace.status !== "ready") return null;
+  if (label === null) return null;
   return (
     <Tooltip>
       <TooltipTrigger

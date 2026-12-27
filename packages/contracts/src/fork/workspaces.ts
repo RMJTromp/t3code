@@ -133,6 +133,20 @@ export const workspaceStackKey = (stack: {
   readonly layers: ReadonlyArray<{ readonly branch: string }>;
 }): string => [stack.trunk, ...stack.layers.map(({ branch }) => branch)].join("\u0000");
 
+/** A branch on a remote that a workspace merges in. */
+export const WorkspaceMergeSource = Schema.Struct({
+  remote: TrimmedNonEmptyString,
+  branch: TrimmedNonEmptyString,
+});
+export type WorkspaceMergeSource = typeof WorkspaceMergeSource.Type;
+
+/** The git command changing a workspace's files right now. */
+export const WorkspaceSync = Schema.Struct({
+  action: Schema.Literals(["pull", "merge", "rebase"]),
+  source: WorkspaceMergeSource,
+});
+export type WorkspaceSync = typeof WorkspaceSync.Type;
+
 export const Workspace = Schema.Struct({
   id: WorkspaceId,
   projectId: ProjectId,
@@ -195,6 +209,7 @@ export const Workspace = Schema.Struct({
   ),
   stack: Schema.NullOr(WorkspaceStack).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   diverged: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  syncing: Schema.NullOr(WorkspaceSync).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** When archiving sent the linked issue back to Todo; restoring clears it. */
   issueReturnedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -205,13 +220,6 @@ export const Workspace = Schema.Struct({
   ),
 });
 export type Workspace = typeof Workspace.Type;
-
-/** A branch on a remote that a workspace merges in. */
-export const WorkspaceMergeSource = Schema.Struct({
-  remote: TrimmedNonEmptyString,
-  branch: TrimmedNonEmptyString,
-});
-export type WorkspaceMergeSource = typeof WorkspaceMergeSource.Type;
 
 /** The first event carries the whole retained log, later ones only what was appended. */
 export const WorkspaceLogEvent = Schema.Union([
@@ -529,12 +537,22 @@ export function workspaceStackRebasePrompt(options: {
 
 export function workspaceMergePrompt(
   source: WorkspaceMergeSource,
-  options: { readonly push: boolean; readonly autonomous: boolean },
+  options: {
+    readonly push: boolean;
+    readonly autonomous: boolean;
+    readonly next?: WorkspaceMergeSource;
+  },
 ): string {
   const ref = `${source.remote}/${source.branch}`;
+  const next = options.next;
   return [
     `Merge the latest \`${ref}\` into this branch: run \`git fetch ${source.remote} ${source.branch}\`, then \`git merge ${ref}\`.`,
     "Resolve every conflict so both sides' changes keep working, and keep any uncommitted work.",
+    ...(next === undefined
+      ? []
+      : [
+          `Once that merge is committed, merge the latest \`${next.remote}/${next.branch}\` the same way: run \`git fetch ${next.remote} ${next.branch}\`, then \`git merge ${next.remote}/${next.branch}\`.`,
+        ]),
     options.push
       ? "Run the checks that cover the conflicted files, commit the merge, then push the branch so its pull request updates."
       : "Run the checks that cover the conflicted files, then commit the merge.",

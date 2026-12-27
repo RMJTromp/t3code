@@ -59,6 +59,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     closingIssueNumbers: [],
     stack: null,
     diverged: false,
+    syncing: null,
     detachedHead: null,
     targetRef: null,
     ...overrides,

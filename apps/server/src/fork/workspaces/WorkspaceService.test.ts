@@ -457,6 +457,7 @@ const storedWorkspace = (
     closingIssueNumbers: [],
     stack: null,
     diverged: false,
+    syncing: null,
     detachedHead: null,
     targetRef: null,
     ...overrides,
@@ -1574,6 +1575,103 @@ describe("WorkspaceService", () => {
   });
 
   it.effect(
+    "on its own, lands on what was pushed to the branch since the last fetch before merging the target branch",
+    () => {
+      const fixture = makeFixture();
+      const commit = (cwd: string, file: string, text: string) => {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), text);
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", `edit ${file}`);
+      };
+      const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+      git(remote, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "remote", "add", "origin", remote);
+      git(fixture.root, "push", "origin", "main", "main:stable");
+      const paths = Object.fromEntries(
+        ["oslo", "lima", "kyiv", "riga"].map((name) => {
+          const worktree = NodePath.join(fixture.root, name);
+          git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+          git(worktree, "push", "-u", "origin", "HEAD");
+          return [name, worktree];
+        }),
+      );
+      const teammate = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-teammate-"));
+      git(teammate, "clone", "--quiet", remote, ".");
+      git(teammate, "config", "user.email", "teammate@example.com");
+      git(teammate, "config", "user.name", "Teammate");
+      const teammatePush = (name: string) => {
+        git(teammate, "checkout", "--quiet", `fork/${name}`);
+        commit(teammate, "review.md", "teammate's fix\n");
+        git(teammate, "push", "--quiet", "origin", "HEAD");
+        return git(teammate, "rev-parse", "HEAD");
+      };
+      const kyivSeen = teammatePush("kyiv");
+      git(paths.kyiv!, "pull", "--quiet", "--ff-only");
+      git(teammate, "commit", "--quiet", "--amend", "-m", "rewritten fix");
+      git(teammate, "push", "--quiet", "--force", "origin", "HEAD");
+      const osloTip = teammatePush("oslo");
+      const limaTip = teammatePush("lima");
+      teammatePush("riga");
+      commit(paths.lima!, "mine.md", "my own work\n");
+      commit(fixture.root, "notes.md", "release notes\n");
+      git(fixture.root, "push", "origin", "main");
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          'if [ "$(basename "$(pwd)")" = riga ]; then echo "no pull requests found" >&2; exit 1; fi',
+          `echo '{"state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"main"}'`,
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      const has = (name: string, file: string) =>
+        NodeFS.existsSync(NodePath.join(paths[name]!, file));
+      const head = (name: string) => git(paths[name]!, "rev-parse", "HEAD");
+      const isAncestor = (name: string, commit: string) =>
+        git(paths[name]!, "merge-base", "--is-ancestor", commit, "HEAD") === "";
+      return Effect.gen(function* () {
+        const store = yield* WorkspaceStore.WorkspaceStore;
+        for (const name of ["oslo", "lima", "kyiv"]) {
+          yield* store.save(storedWorkspace(fixture, name, { behindBy: 1 }));
+        }
+        yield* store.save(
+          storedWorkspace(fixture, "riga", { baseRef: "stable", behindBy: 0, behindRemoteBy: 1 }),
+        );
+        const service = yield* WorkspaceService.make;
+
+        yield* service.autoUpdateFromBase;
+
+        assert.isTrue(has("oslo", "review.md") && has("oslo", "notes.md"));
+        assert.isTrue(isAncestor("oslo", osloTip));
+        assert.equal(git(remote, "rev-parse", "fork/oslo"), head("oslo"));
+
+        assert.isTrue(
+          has("lima", "review.md") && has("lima", "mine.md") && has("lima", "notes.md"),
+        );
+        assert.equal(git(remote, "rev-parse", "fork/lima"), limaTip);
+
+        assert.equal(head("kyiv"), kyivSeen);
+        assert.isFalse(has("kyiv", "notes.md"));
+
+        assert.isTrue(has("riga", "review.md"));
+        assert.isFalse(has("riga", "notes.md"));
+        assert.equal(fixture.launches.length, 0);
+      }).pipe(
+        Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
+
+  it.effect(
     "keeps a ready, fully pushed pull request current, and hands conflicts to an agent once",
     () => {
       const fixture = makeFixture();
@@ -1588,16 +1686,18 @@ describe("WorkspaceService", () => {
       git(fixture.root, "remote", "add", "origin", remote);
       git(fixture.root, "push", "origin", "main");
       const paths = Object.fromEntries(
-        ["oslo", "lima", "rome", "kyiv", "nice", "bern"].map((name) => {
+        ["oslo", "lima", "rome", "kyiv", "nice", "bern", "riga", "pisa", "vigo"].map((name) => {
           const worktree = NodePath.join(fixture.root, name);
           git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
           return [name, worktree];
         }),
       );
       commit(paths.lima!, "t3.json", "{}\n");
+      commit(paths.pisa!, "t3.json", "[]\n");
       for (const worktree of Object.values(paths)) {
         git(worktree, "push", "-u", "origin", "HEAD");
       }
+      const rigaPushed = git(paths.riga!, "rev-parse", "HEAD");
       // Work nobody pushed yet keeps nice untouched.
       commit(paths.nice!, "wip.md", "wip\n");
       // origin's main moves on after every branch opened its pull request.
@@ -1649,9 +1749,13 @@ describe("WorkspaceService", () => {
         NodePath.join(bin, "gh"),
         [
           "#!/bin/sh",
-          // kyiv's pull request is still a draft.
-          'if [ "$(basename "$(pwd)")" = kyiv ]; then draft=true; else draft=false; fi',
-          `echo "{\\"state\\":\\"OPEN\\",\\"isDraft\\":$draft,\\"mergedAt\\":null,\\"baseRefName\\":\\"main\\"}"`,
+          'case "$(basename "$(pwd)")" in',
+          "  kyiv) state=OPEN draft=true ;;",
+          "  vigo) state=CLOSED draft=false ;;",
+          "  riga|pisa) echo 'no pull requests found for branch' >&2; exit 1 ;;",
+          "  *) state=OPEN draft=false ;;",
+          "esac",
+          `echo "{\\"state\\":\\"$state\\",\\"isDraft\\":$draft,\\"mergedAt\\":null,\\"baseRefName\\":\\"main\\"}"`,
         ].join("\n"),
         { mode: 0o755 },
       );
@@ -1669,11 +1773,19 @@ describe("WorkspaceService", () => {
         yield* service.autoUpdateFromBase;
         yield* service.autoUpdateFromBase;
 
-        assert.equal(git(remote, "rev-parse", "fork/oslo"), git(paths.oslo!, "rev-parse", "HEAD"));
-        assert.isTrue(NodeFS.existsSync(NodePath.join(paths.oslo!, "notes.md")));
-        for (const untouched of ["rome", "kyiv", "nice", "bern"]) {
-          assert.isFalse(NodeFS.existsSync(NodePath.join(paths[untouched]!, "notes.md")));
+        const merged = (name: string) => NodeFS.existsSync(NodePath.join(paths[name]!, "notes.md"));
+        const pushedHead = (name: string) =>
+          git(remote, "rev-parse", `fork/${name}`) === git(paths[name]!, "rev-parse", "HEAD");
+        for (const name of ["oslo", "kyiv"]) {
+          assert.isTrue(merged(name) && pushedHead(name), name);
         }
+        assert.isTrue(merged("nice") && !pushedHead("nice"));
+        assert.isTrue(merged("riga"));
+        assert.equal(git(remote, "rev-parse", "fork/riga"), rigaPushed);
+        for (const untouched of ["rome", "bern", "pisa", "vigo"]) {
+          assert.isFalse(merged(untouched), untouched);
+        }
+        assert.isTrue((yield* service.list).every((workspace) => workspace.syncing === null));
         assert.equal(fixture.launches.length, 1);
         const [launch] = fixture.launches;
         assert.equal(launch?.interactionMode, "default");
@@ -1883,14 +1995,21 @@ describe("WorkspaceService", () => {
         assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
         assert.equal(git(lima, "rev-list", "--merges", "--count", "HEAD"), "0");
 
+        git(teammate, "fetch", "--quiet", "origin", "api");
+        git(teammate, "checkout", "--quiet", "-B", "api", "origin/api");
+        commit(teammate, "api-2.md");
+        git(teammate, "push", "--quiet", "origin", "api");
+        git(teammate, "checkout", "--quiet", "auth");
         git(teammate, "reset", "--hard", "HEAD~1");
         commit(teammate, "auth-3.md");
         git(teammate, "push", "--force", "origin", "auth");
         git(fixture.root, "fetch", "origin");
         yield* service.autoUpdateFromBase;
         assert.isTrue(has("auth-3.md"));
+        assert.isTrue(has("api-2.md"));
         assert.isFalse(has("auth-2.md"));
-        assert.equal(git(lima, "rev-list", "--count", "origin/auth..HEAD"), "2");
+        assert.equal(git(lima, "rev-list", "--count", "origin/auth..HEAD"), "3");
+        assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
 
         git(teammate, "fetch", "origin", "main");
         git(teammate, "checkout", "--quiet", "-B", "main", "origin/main");
@@ -1906,7 +2025,7 @@ describe("WorkspaceService", () => {
           "main",
         );
         assert.isTrue(has("main-1.md"));
-        assert.equal(git(lima, "rev-list", "--count", "origin/main..HEAD"), "2");
+        assert.equal(git(lima, "rev-list", "--count", "origin/main..HEAD"), "3");
         assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
       }).pipe(
         Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),

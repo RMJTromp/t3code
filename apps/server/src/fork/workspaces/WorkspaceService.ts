@@ -98,6 +98,13 @@ import {
   type StackView,
 } from "./ghStack.ts";
 import { pickCityName } from "./cityNames.ts";
+import {
+  GhPullRequestState,
+  HEAD_CONFIG_PATTERN,
+  pullRequestsOf,
+  pullRequestsQuery,
+  sameRepositoryBranches,
+} from "./pullRequestBatch.ts";
 import { WorkspaceOwnership } from "./WorkspaceOwnership.ts";
 import { runWorkspaceScript, trimWorkspaceLog } from "./WorkspaceScriptRunner.ts";
 import { WorkspaceStore, type StoredWorkspace } from "./WorkspaceStore.ts";
@@ -183,23 +190,21 @@ const decodeIssues = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(WorkspaceIssue)),
 );
 const decodeIssue = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkspaceIssue));
-const GhPullRequestState = Schema.Struct({
-  number: Schema.optionalKey(Schema.Number),
-  url: Schema.optionalKey(Schema.String),
-  state: Schema.String,
-  isDraft: Schema.Boolean,
-  mergedAt: Schema.NullOr(Schema.String),
-  baseRefName: Schema.String,
-  headRefName: Schema.optionalKey(Schema.String),
-  closingIssuesReferences: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ number: Schema.Number })),
-  ),
-});
-type GhPullRequestState = typeof GhPullRequestState.Type;
 const decodeGhPullRequestState = Schema.decodeUnknownOption(
   Schema.fromJsonString(GhPullRequestState),
 );
 const PULL_REQUEST_LOOKUP_TTL_MS = 5 * 60_000;
+const PULL_REQUEST_BATCH_SIZE = 25;
+const FETCH_RETRY_MS = 5 * 60_000;
+// English stderr, so a missing ref is recognized.
+const NON_INTERACTIVE_GIT_ENV = {
+  GCM_INTERACTIVE: "never",
+  GIT_ASKPASS: "",
+  GIT_TERMINAL_PROMPT: "0",
+  LC_ALL: "C",
+  SSH_ASKPASS: "",
+  SSH_ASKPASS_REQUIRE: "never",
+};
 const decodeGhPullRequestHead = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({ headRefName: Schema.String, isCrossRepository: Schema.Boolean }),
@@ -695,19 +700,29 @@ export const make = Effect.gen(function* () {
         "--quiet",
         `refs/heads/${issueBranch}`,
       ])).ok;
-    yield* update(workspaceId, (current) => ({
-      ...current,
-      workspace: {
-        ...current.workspace,
-        ...head,
-        stack: null,
-        diverged: false,
-        pullRequest: null,
-        closingIssueNumbers: [],
-        ...(renamed ? { linkedIssueBranch: head.branch } : {}),
-      },
-    }));
-    yield* followCheckout(workspaceId);
+    let moved = false;
+    yield* update(workspaceId, (current) => {
+      if (
+        current.workspace.branch === head.branch &&
+        current.workspace.detachedHead === head.detachedHead
+      ) {
+        return current;
+      }
+      moved = true;
+      return {
+        ...current,
+        workspace: {
+          ...current.workspace,
+          ...head,
+          stack: null,
+          diverged: false,
+          pullRequest: null,
+          closingIssueNumbers: [],
+          ...(renamed ? { linkedIssueBranch: head.branch } : {}),
+        },
+      };
+    });
+    if (moved) yield* followCheckout(workspaceId);
   });
 
   const followCheckout = Effect.fn("WorkspaceService.followCheckout")(function* (
@@ -885,41 +900,116 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  let behindTicks = 0;
-  /** Counts every minute from refs already fetched; fetches each target branch every fifth. */
-  const refreshAllBehind = Effect.gen(function* () {
-    const live = snapshot().filter((workspace) => workspace.status === "ready");
-    if (behindTicks++ % 5 === 0) {
-      const targets = new Map<string, { projectId: ProjectId; baseRef: string }>();
-      for (const { projectId, baseRef } of live) {
-        if (baseRef !== null) targets.set(`${projectId}\n${baseRef}`, { projectId, baseRef });
+  const fetchSkippedUntil = new Map<string, number>();
+  const fetchRefs = Effect.fn("WorkspaceService.fetchRefs")(function* (
+    root: string,
+    remote: string,
+    branches: ReadonlyArray<string>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const key = (...parts: ReadonlyArray<string>) => [root, remote, ...parts].join("\u0000");
+    if ((fetchSkippedUntil.get(key()) ?? 0) > now) return;
+    let pending = branches.filter((branch) => (fetchSkippedUntil.get(key(branch)) ?? 0) <= now);
+    while (pending.length > 0) {
+      const output = yield* processRunner
+        .run({
+          command: "git",
+          args: [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            remote,
+            ...pending.map((branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`),
+          ],
+          cwd: root,
+          env: NON_INTERACTIVE_GIT_ENV,
+          timeout: "30 seconds",
+        })
+        .pipe(Effect.option);
+      if (Option.isSome(output) && output.value.code === 0) return;
+      // One branch the remote lacks fails the whole fetch.
+      const missing = Option.isSome(output)
+        ? /^fatal: couldn't find remote ref refs\/heads\/([^\r\n]+)$/m.exec(
+            output.value.stderr,
+          )?.[1]
+        : undefined;
+      if (Option.isSome(output) && output.value.stderr.includes("cannot lock ref")) return;
+      if (missing === undefined || !pending.includes(missing)) {
+        fetchSkippedUntil.set(key(), now + FETCH_RETRY_MS);
+        return yield* Effect.logWarning("workspace fetch failed", { root, remote });
       }
-      yield* Effect.forEach(
-        targets.values(),
-        ({ projectId, baseRef }) => fetchBase(projectId, baseRef).pipe(Effect.ignore),
-        { discard: true },
-      );
-      yield* Effect.forEach(live, (workspace) => fetchOwnRemote(workspace).pipe(Effect.ignore), {
-        discard: true,
-      });
+      fetchSkippedUntil.set(key(missing), now + FETCH_RETRY_MS);
+      pending = pending.filter((branch) => branch !== missing);
     }
+  });
+
+  const fetchProjects = Effect.fn("WorkspaceService.fetchProjects")(function* (
+    live: ReadonlyArray<Workspace>,
+  ) {
     yield* Effect.forEach(
-      live,
+      Map.groupBy(live, (workspace) => workspace.projectId),
+      ([projectId, workspaces]) =>
+        Effect.gen(function* () {
+          const root = (yield* loadProject(projectId)).workspaceRoot;
+          const remotes = new Set((yield* runGit(root, ["remote"])).stdout.split("\n"));
+          const branches = new Map<string, Set<string>>([["origin", new Set()]]);
+          for (const workspace of workspaces) {
+            if (workspace.baseRef !== null) branches.get("origin")!.add(workspace.baseRef);
+            const source = yield* ownRemoteOf(workspace.worktreePath);
+            if (source === null) continue;
+            branches.set(
+              source.remote,
+              (branches.get(source.remote) ?? new Set()).add(source.branch),
+            );
+          }
+          for (const [remote, names] of branches) {
+            if (remotes.has(remote) && names.size > 0) {
+              yield* fetchRefs(root, remote, Array.from(names));
+            }
+          }
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("workspace fetch skipped", { projectId, cause }),
+          ),
+        ),
+      { concurrency: 4, discard: true },
+    );
+  });
+
+  const refreshAllBehind = Effect.gen(function* () {
+    const ready = () => snapshot().filter((workspace) => workspace.status === "ready");
+    yield* fetchProjects(ready());
+    yield* Effect.forEach(
+      ready(),
       (workspace) =>
         refreshHead(workspace.id).pipe(Effect.andThen(refreshBehind(workspace.id)), Effect.ignore),
       { discard: true },
     );
+    yield* refreshPullRequests(ready());
     yield* autoUpdateFromBase;
+  });
+
+  const refreshAfterTurn = Effect.fn("WorkspaceService.refreshAfterTurn")(function* (
+    workspaceId: WorkspaceId,
+  ) {
+    const branch = records.get(workspaceId)?.workspace.branch;
+    yield* refreshHead(workspaceId);
+    const current = records.get(workspaceId)?.workspace;
+    if (current?.status !== "ready" || current.branch !== branch) return;
+    yield* refreshBehind(workspaceId);
+    yield* recentPullRequestOf(current, { fresh: true });
   });
 
   const refreshBehindForThread = (threadId: ThreadId) =>
     threads.getThreadShell(threadId).pipe(
       Effect.flatMap((shell) => {
         if (shell === null) return Effect.void;
-        const owner = Array.from(records.values()).find(({ workspace }) =>
-          isWorkspaceChat(workspace, shell),
+        const owner = Array.from(records.values()).find(
+          ({ workspace }) => workspace.status === "ready" && isWorkspaceChat(workspace, shell),
         );
-        return owner === undefined ? Effect.void : refreshBehind(owner.workspace.id);
+        return owner === undefined ? Effect.void : refreshAfterTurn(owner.workspace.id);
       }),
       Effect.catchCause((cause) =>
         Effect.logWarning("workspace behind count skipped", { threadId, cause }),
@@ -1170,14 +1260,33 @@ export const make = Effect.gen(function* () {
   // The sweep runs every minute; gh is asked about each branch at most every five.
   const pullRequestLookups = new Map<
     WorkspaceId,
-    { readonly at: number; readonly pr: Option.Option<GhPullRequestState> }
+    {
+      readonly at: number;
+      readonly branch: string | null;
+      readonly pr: Option.Option<GhPullRequestState>;
+    }
   >();
+  const cachedPullRequestOf = (workspace: Workspace) => {
+    const cached = pullRequestLookups.get(workspace.id);
+    return cached?.branch === workspace.branch ? cached : undefined;
+  };
+  /** A lookup for a branch the workspace has left, or older than one cached, is dropped. */
+  const rememberPullRequest = Effect.fn("WorkspaceService.rememberPullRequest")(function* (
+    workspace: Workspace,
+    at: number,
+    pr: Option.Option<GhPullRequestState>,
+  ) {
+    if (records.get(workspace.id)?.workspace.branch !== workspace.branch) return;
+    if ((cachedPullRequestOf(workspace)?.at ?? -1) > at) return;
+    pullRequestLookups.set(workspace.id, { at, branch: workspace.branch, pr });
+    yield* showPullRequest(workspace.id, workspace.branch, pr);
+  });
   const recentPullRequestOf = Effect.fn("WorkspaceService.recentPullRequestOf")(function* (
     workspace: Workspace,
     options?: { readonly fresh?: boolean },
   ) {
     const now = yield* Clock.currentTimeMillis;
-    const cached = pullRequestLookups.get(workspace.id);
+    const cached = cachedPullRequestOf(workspace);
     if (
       options?.fresh !== true &&
       cached !== undefined &&
@@ -1187,9 +1296,85 @@ export const make = Effect.gen(function* () {
     }
     const { pr, known } = yield* pullRequestOf(workspace);
     if (!known) return cached?.pr ?? pr;
-    pullRequestLookups.set(workspace.id, { at: now, pr });
-    yield* showPullRequest(workspace.id, workspace.branch, pr);
+    yield* rememberPullRequest(workspace, now, pr);
     return pr;
+  });
+
+  const pullRequestBatchRetryAt = new Map<ProjectId, number>();
+  const refreshProjectPullRequests = Effect.fn("WorkspaceService.refreshProjectPullRequests")(
+    function* (projectId: ProjectId, workspaces: ReadonlyArray<Workspace>, now: number) {
+      const stale = (workspace: Workspace) => {
+        const cached = cachedPullRequestOf(workspace);
+        return cached === undefined || now - cached.at >= PULL_REQUEST_LOOKUP_TTL_MS;
+      };
+      if (!workspaces.some((workspace) => workspace.branch !== null && stale(workspace))) return;
+      if ((pullRequestBatchRetryAt.get(projectId) ?? 0) > now) return;
+      const root = (yield* loadProject(projectId)).workspaceRoot;
+      const repository = yield* githubRepositoryOf(projectId, root);
+      if (repository === null) {
+        pullRequestBatchRetryAt.set(projectId, now + FETCH_RETRY_MS);
+        return;
+      }
+      const [owner, name] = repository.split("/");
+      if (owner === undefined || name === undefined) return;
+      const config = yield* runGit(root, ["config", "--null", "--get-regexp", HEAD_CONFIG_PATTERN]);
+      if (!config.ok) return;
+      const batched = new Set(
+        sameRepositoryBranches(
+          config.stdout,
+          repository,
+          workspaces.flatMap((workspace) => (workspace.branch === null ? [] : [workspace.branch])),
+        ),
+      );
+      const eligible = workspaces.filter(
+        (workspace) => workspace.branch !== null && batched.has(workspace.branch),
+      );
+      if (!eligible.some(stale)) return;
+      const branches = Array.from(batched);
+      for (let start = 0; start < branches.length; start += PULL_REQUEST_BATCH_SIZE) {
+        const chunk = branches.slice(start, start + PULL_REQUEST_BATCH_SIZE);
+        const output = yield* processRunner
+          .run({
+            command: "gh",
+            args: [
+              "api",
+              "graphql",
+              "-f",
+              `query=${pullRequestsQuery(chunk.length)}`,
+              "-f",
+              `owner=${owner}`,
+              "-f",
+              `name=${name}`,
+              ...chunk.flatMap((branch, index) => ["-f", `h${index}=${branch}`]),
+            ],
+            cwd: root,
+            timeout: "20 seconds",
+          })
+          .pipe(Effect.option);
+        if (Option.isNone(output) || output.value.code !== 0) return;
+        const found = pullRequestsOf(output.value.stdout, chunk);
+        for (const workspace of eligible) {
+          const pr = found.get(workspace.branch!);
+          if (pr !== undefined) yield* rememberPullRequest(workspace, now, Option.fromNullOr(pr));
+        }
+      }
+    },
+  );
+
+  const refreshPullRequests = Effect.fn("WorkspaceService.refreshPullRequests")(function* (
+    live: ReadonlyArray<Workspace>,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* Effect.forEach(
+      Map.groupBy(live, (workspace) => workspace.projectId),
+      ([projectId, workspaces]) =>
+        refreshProjectPullRequests(projectId, workspaces, now).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("workspace pull requests not read", { projectId, cause }),
+          ),
+        ),
+      { concurrency: 4, discard: true },
+    );
   });
 
   const showPullRequest = Effect.fn("WorkspaceService.showPullRequest")(function* (
@@ -3724,7 +3909,7 @@ export const make = Effect.gen(function* () {
           completedAt === null
             ? Effect.void
             : nameBranchAfterTurn(event.threadId).pipe(
-                // An agent may have merged or committed; recount from the refs at hand.
+                // An agent may have committed, merged, or opened or merged a pull request.
                 Effect.andThen(refreshBehindForThread(event.threadId)),
                 Effect.forkIn(backgroundScope),
               ),

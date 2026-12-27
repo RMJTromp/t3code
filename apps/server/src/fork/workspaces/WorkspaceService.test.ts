@@ -2128,6 +2128,157 @@ describe("WorkspaceService", () => {
     },
   );
 
+  it.effect("fetches the target branch even when the remote deleted a workspace's branch", () => {
+    const fixture = makeFixture();
+    const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+    git(remote, "init", "--bare", "--initial-branch=main");
+    git(fixture.root, "remote", "add", "origin", remote);
+    git(fixture.root, "push", "origin", "main");
+    const paths = Object.fromEntries(
+      ["oslo", "lima"].map((name) => {
+        const worktree = NodePath.join(fixture.root, name);
+        git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+        git(worktree, "push", "-u", "origin", "HEAD");
+        return [name, worktree];
+      }),
+    );
+    git(fixture.root, "push", "origin", "--delete", "fork/lima");
+    const elsewhere = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-clone-"));
+    git(elsewhere, "clone", "--quiet", remote, ".");
+    for (const file of ["one.md", "two.md"]) {
+      NodeFS.writeFileSync(NodePath.join(elsewhere, file), "x\n");
+      git(elsewhere, "add", file);
+      git(elsewhere, "-c", "user.name=T", "-c", "user.email=t@t", "commit", "-m", file);
+    }
+    git(elsewhere, "push", "origin", "main");
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+    NodeFS.writeFileSync(NodePath.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      for (const name of ["oslo", "lima"]) {
+        yield* store.save(storedWorkspace(fixture, name, { worktreePath: paths[name]! }));
+      }
+      const service = yield* WorkspaceService.make;
+
+      for (const id of ["ws-oslo", "ws-lima"]) {
+        yield* awaitWorkspace(
+          service,
+          (workspace) => workspace.id === id && workspace.behindBy === 2,
+        );
+      }
+    }).pipe(
+      Effect.ensuring(Effect.sync(restorePath)),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.effect(
+    "reads every workspace's pull request in one GitHub call, never another owner's",
+    () => {
+      const fixture = makeFixture();
+      const remotes = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-github-"));
+      const origin = NodePath.join(remotes, "o", "r.git");
+      NodeFS.mkdirSync(origin, { recursive: true });
+      git(origin, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "config", `url.${remotes}/.insteadOf`, "https://github.com/");
+      git(fixture.root, "remote", "add", "origin", "https://github.com/o/r.git");
+      git(fixture.root, "push", "origin", "main");
+      const paths = Object.fromEntries(
+        ["oslo", "zurich"].map((name) => {
+          const worktree = NodePath.join(fixture.root, name);
+          git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+          git(worktree, "push", "-u", "origin", "HEAD");
+          return [name, worktree];
+        }),
+      );
+      const node = (fields: Record<string, unknown>) => ({
+        url: `https://github.com/o/r/pull/${String(fields.number)}`,
+        isDraft: false,
+        mergedAt: null,
+        baseRefName: "main",
+        isCrossRepository: false,
+        closingIssuesReferences: { nodes: [] },
+        ...fields,
+      });
+      const mergedInAnotherOwnersFork = node({
+        number: 9,
+        state: "MERGED",
+        mergedAt: "2026-10-20T00:00:00Z",
+        headRefName: "fork/oslo",
+        isCrossRepository: true,
+      });
+      const nodes = [
+        mergedInAnotherOwnersFork,
+        node({ number: 7, state: "OPEN", headRefName: "fork/zurich" }),
+      ];
+      const answer = JSON.stringify({
+        data: {
+          repository: {
+            defaultBranchRef: { name: "main" },
+            h0: { nodes },
+            h1: { nodes },
+          },
+        },
+      });
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+      const calls = NodePath.join(bin, "calls.log");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          `echo "$1 $2" >> "${calls}"`,
+          'case "$1 $2" in',
+          '  "repo view") echo "https://github.com/o/r" ;;',
+          '  "api graphql")',
+          '    case "$*" in',
+          `      *"pullRequests(headRefName"*) echo batch >> "${calls}"; echo '${answer}' ;;`,
+          `      *) echo '{"data":{"repository":{}}}' ;;`,
+          "    esac ;;",
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      return Effect.gen(function* () {
+        const store = yield* WorkspaceStore.WorkspaceStore;
+        for (const name of ["oslo", "zurich"]) {
+          yield* store.save(
+            storedWorkspace(fixture, name, { worktreePath: paths[name]!, behindBy: 0 }),
+          );
+        }
+        const service = yield* WorkspaceService.make;
+
+        yield* awaitWorkspace(
+          service,
+          (workspace) => workspace.id === "ws-zurich" && workspace.pullRequest?.number === 7,
+        );
+        yield* service.autoUpdateFromBase;
+
+        const oslo = (yield* service.list).find((workspace) => workspace.id === "ws-oslo");
+        assert.equal(oslo?.status, "ready");
+        assert.isNull(oslo?.pullRequest);
+        const asked = NodeFS.readFileSync(calls, "utf8").split("\n");
+        assert.notInclude(asked, "pr view");
+        assert.equal(asked.filter((call) => call === "batch").length, 1);
+      }).pipe(
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
+
   it.live("settles its chats and archives itself once its pull request merges", () => {
     const fixture = makeFixture();
     const paths = Object.fromEntries(

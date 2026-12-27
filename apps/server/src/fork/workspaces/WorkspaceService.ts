@@ -79,7 +79,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
-import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
+import { withGitCheckoutLease, withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as InboxService from "../inbox/InboxService.ts";
 import { generateWorkspaceBranchName, nameWorkspaceBranch } from "./branchNaming.ts";
@@ -1110,19 +1110,26 @@ export const make = Effect.gen(function* () {
       Effect.map((result) => result.ok),
     );
 
+  const isAncestor = (cwd: string, commit: string, of: string) =>
+    runGit(cwd, ["merge-base", "--is-ancestor", commit, of]).pipe(
+      Effect.map((result) => result.ok),
+    );
+
   /**
-   * A fast-forward, or a clean merge onto a remote that still holds the tip we last built on;
-   * when that tip left its history, someone force-pushed over our commits and a merge would
-   * duplicate them. No reflog means no proof.
+   * Only commits we never had: a local amend or reset leaves the remote tip the branch last held
+   * outside HEAD, and a force-push over our commits leaves the tip we built on outside the
+   * remote. Both are read from reflogs; without them there is no proof, so it refuses.
    */
   const pullIsSafe = Effect.fn("WorkspaceService.pullIsSafe")(function* (cwd: string, ref: string) {
-    if ((yield* runGit(cwd, ["merge-base", "--is-ancestor", "HEAD", ref])).ok) return true;
-    const forkPoint = yield* runGit(cwd, ["merge-base", "--fork-point", ref, "HEAD"]);
-    if (!forkPoint.ok || forkPoint.stdout === "") return false;
-    return (
-      (yield* runGit(cwd, ["merge-base", "--is-ancestor", forkPoint.stdout, ref])).ok &&
-      (yield* mergesCleanly(cwd, ref))
-    );
+    const branch = yield* runGit(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+    if (!branch.ok) return false;
+    const lastHeld = yield* runGit(cwd, ["merge-base", "--fork-point", branch.stdout, ref]);
+    if (!lastHeld.ok || lastHeld.stdout === "") return false;
+    if (!(yield* isAncestor(cwd, lastHeld.stdout, "HEAD"))) return false;
+    if (yield* isAncestor(cwd, "HEAD", ref)) return true;
+    const builtOn = yield* runGit(cwd, ["merge-base", "--fork-point", ref, "HEAD"]);
+    if (!builtOn.ok || builtOn.stdout === "") return false;
+    return (yield* isAncestor(cwd, builtOn.stdout, ref)) && (yield* mergesCleanly(cwd, ref));
   });
 
   const syncAs = (workspaceId: WorkspaceId, syncing: WorkspaceSync) =>
@@ -1144,10 +1151,9 @@ export const make = Effect.gen(function* () {
       : Effect.map(memberThreads(workspace), (members) => members.some(isBusyInBackground));
 
   /**
-   * Pulls what others pushed to the branch, then merges the target branch, both freshly
-   * fetched. Pushes the merge when the pull request is open and the merges are all there is to
-   * push, so a merge never publishes work in progress. Automatically, it only merges what is
-   * proven clean, pulls only what is safe, and hands only a target conflict to an agent.
+   * Pulls what others pushed to the branch, then merges the target branch. Pushes the merge
+   * when the pull request is open and the merges are all there is to push, so a merge never
+   * publishes work in progress.
    */
   const updateFromBase = (workspaceId: WorkspaceId, auto: { readonly agent: boolean } | null) =>
     locked(
@@ -1176,77 +1182,97 @@ export const make = Effect.gen(function* () {
         const ownRemote = yield* fetchOwnRemote(workspace).pipe(
           Effect.mapError(gitFailure("Could not fetch the branch's remote")),
         );
-        const { behindBy, behindRemoteBy } = yield* countAllBehind(workspace);
+        const behindBy = yield* countBehind(workspace);
         if (behindBy === null) {
           return yield* workspaceError("git-failed", `origin/${baseRef} could not be read.`);
         }
+        const cwd = workspace.worktreePath;
+        const isInHead = (ref: string) => isAncestor(cwd, ref, "HEAD");
         const base: WorkspaceMergeSource = { remote: "origin", branch: baseRef };
-        const baseRemoteRef = remoteRefOf(base);
         const ownRef = ownRemote === null ? null : remoteRefOf(ownRemote);
         const sources = [
-          ...(ownRemote !== null && (behindRemoteBy ?? 0) > 0 ? [ownRemote] : []),
+          ...(ownRemote !== null && ownRef !== null && !(yield* isInHead(ownRef))
+            ? [ownRemote]
+            : []),
           ...(behindBy > 0 ? [base] : []),
         ];
-        let outcome: WorkspaceUpdateOutcome = "up-to-date";
-        let push = false;
-        let mergedBase = false;
-        let conflicting: WorkspaceMergeSource | null = null;
-        let replaced: { readonly published: string; readonly unfolded: string } | null = null;
-        const cwd = workspace.worktreePath;
-        if (sources.length > 0) {
-          if (yield* gitOperationInProgress(cwd)) {
-            return yield* workspaceError(
-              "invalid-state",
-              "Finish the rebase, merge or cherry-pick in progress first.",
-            );
-          }
-          const status = yield* runGit(cwd, ["status", "--porcelain"]);
-          const clean = status.ok && status.stdout === "";
-          if (auto !== null && !clean) {
-            return yield* workspaceError("uncommitted-changes", "Files changed during the update.");
-          }
-          if (auto !== null && (yield* workspaceBusy(workspace))) {
-            return yield* workspaceError("agents-running", "An agent or command started.");
-          }
-          push = isOpen(pr) && clean && !(yield* hasUnpushedCommits(cwd));
-          const agent = auto === null || (auto.agent && push);
-          for (const source of sources) {
-            const isBase = source === base;
-            if (
-              isBase &&
-              (yield* runGit(cwd, ["merge-base", "--is-ancestor", baseRemoteRef, "HEAD"])).ok
-            ) {
-              continue;
-            }
-            const sourceRef = remoteRefOf(source);
-            const allowed =
-              auto === null ||
-              (isBase
-                ? agent || (yield* mergesCleanly(cwd, sourceRef))
-                : yield* pullIsSafe(cwd, sourceRef));
-            if (!allowed) break;
-            yield* syncAs(workspaceId, { action: isBase ? "merge" : "pull", source });
-            const merge = isBase
-              ? yield* mergeBaseIn(cwd, source, { push, ownRef })
-              : { merged: yield* mergeIn(cwd, source), replaced: null };
-            if (merge.merged) {
-              outcome = "updated";
-              replaced = merge.replaced;
-              mergedBase ||= isBase;
-              appendLog(
-                workspaceId,
-                `${isBase ? "Merged" : "Pulled"} ${source.remote}/${source.branch}.\n`,
+        const { outcome, push, mergedBase, conflicting, replaced } =
+          sources.length === 0
+            ? {
+                outcome: "up-to-date" as WorkspaceUpdateOutcome,
+                push: false,
+                mergedBase: false,
+                conflicting: null,
+                replaced: null,
+              }
+            : yield* withGitCheckoutLease(
+                cwd,
+                Effect.gen(function* () {
+                  if (yield* gitOperationInProgress(cwd)) {
+                    return yield* workspaceError(
+                      "invalid-state",
+                      "Finish the rebase, merge or cherry-pick in progress first.",
+                    );
+                  }
+                  const busy =
+                    auto === null
+                      ? (yield* memberThreads(workspace)).some(isBusy)
+                      : yield* workspaceBusy(workspace);
+                  if (busy) {
+                    return yield* workspaceError(
+                      "agents-running",
+                      "Wait for the agents in this workspace to finish.",
+                    );
+                  }
+                  const status = yield* runGit(cwd, ["status", "--porcelain"]);
+                  const clean = status.ok && status.stdout === "";
+                  if (auto !== null && !clean) {
+                    return yield* workspaceError(
+                      "uncommitted-changes",
+                      "Files changed during the update.",
+                    );
+                  }
+                  const push = isOpen(pr) && clean && !(yield* hasUnpushedCommits(cwd));
+                  const agent = auto === null || (auto.agent && push);
+                  let outcome: WorkspaceUpdateOutcome = "up-to-date";
+                  let mergedBase = false;
+                  let conflicting: WorkspaceMergeSource | null = null;
+                  let replaced: { readonly published: string; readonly unfolded: string } | null =
+                    null;
+                  for (const source of sources) {
+                    const isBase = source === base;
+                    const sourceRef = remoteRefOf(source);
+                    if (isBase && (yield* isInHead(sourceRef))) continue;
+                    const allowed =
+                      auto === null ||
+                      (isBase
+                        ? agent || (yield* mergesCleanly(cwd, sourceRef))
+                        : yield* pullIsSafe(cwd, sourceRef));
+                    if (!allowed) break;
+                    yield* syncAs(workspaceId, { action: isBase ? "merge" : "pull", source });
+                    const merge = isBase
+                      ? yield* mergeBaseIn(cwd, source, { push, ownRef })
+                      : { merged: yield* mergeIn(cwd, source), replaced: null };
+                    if (merge.merged) {
+                      outcome = "updated";
+                      replaced = merge.replaced;
+                      mergedBase ||= isBase;
+                      appendLog(
+                        workspaceId,
+                        `${isBase ? "Merged" : "Pulled"} ${source.remote}/${source.branch}.\n`,
+                      );
+                      continue;
+                    }
+                    const handOff = isBase ? agent : auto === null;
+                    if (handOff) {
+                      outcome = "needs-agent";
+                      conflicting = source;
+                    }
+                    break;
+                  }
+                  return { outcome, push, mergedBase, conflicting, replaced };
+                }),
               );
-              continue;
-            }
-            const handOff = isBase ? agent : auto === null;
-            if (handOff) {
-              outcome = "needs-agent";
-              conflicting = source;
-            }
-            break;
-          }
-        }
         const pushed =
           mergedBase &&
           push &&
@@ -1260,11 +1286,6 @@ export const make = Effect.gen(function* () {
             workspaceId,
           });
         }
-        const after = yield* countAllBehind(workspace);
-        const updated = yield* update(workspaceId, (record) => ({
-          ...record,
-          workspace: { ...record.workspace, ...after, syncing: null },
-        }));
         const next =
           conflicting !== null && conflicting !== base && behindBy > 0 ? base : undefined;
         const agentThreadId =
@@ -1278,6 +1299,11 @@ export const make = Effect.gen(function* () {
                 ),
               )
             : null;
+        const after = yield* countAllBehind(workspace);
+        const updated = yield* update(workspaceId, (record) => ({
+          ...record,
+          workspace: { ...record.workspace, ...after, syncing: null },
+        }));
         return { workspace: updated, outcome, pushed, agentThreadId, mergeSource: conflicting };
       }).pipe(Effect.ensuring(stopSyncing(workspaceId))),
     );
@@ -1804,7 +1830,8 @@ export const make = Effect.gen(function* () {
     if (yield* workspaceBusy(workspace)) return;
     const status = yield* runGit(cwd, ["status", "--porcelain"]);
     if (!status.ok || status.stdout !== "" || (yield* gitOperationInProgress(cwd))) return;
-    const unpushed = yield* hasUnpushedCommits(cwd);
+    const unpushed =
+      own === null || (yield* countCommits(cwd, [`${remoteRefOf(own)}..HEAD`])) !== 0;
     const remoteMoved = (workspace.behindRemoteBy ?? 0) > 0;
     const nothingToDo =
       workspace.stack !== null
@@ -2037,6 +2064,8 @@ export const make = Effect.gen(function* () {
   const gitOperationInProgress = Effect.fn("WorkspaceService.gitOperationInProgress")(function* (
     cwd: string,
   ) {
+    const gitDir = yield* runGit(cwd, ["rev-parse", "--absolute-git-dir"]);
+    if (!gitDir.ok) return false;
     for (const state of [
       "rebase-merge",
       "rebase-apply",
@@ -2044,8 +2073,7 @@ export const make = Effect.gen(function* () {
       "CHERRY_PICK_HEAD",
       "REVERT_HEAD",
     ]) {
-      const gitPath = yield* runGit(cwd, ["rev-parse", "--git-path", state]);
-      if (gitPath.ok && (yield* exists(path.resolve(cwd, gitPath.stdout)))) return true;
+      if (yield* exists(path.join(gitDir.stdout, state))) return true;
     }
     return false;
   });
@@ -2068,16 +2096,6 @@ export const make = Effect.gen(function* () {
           return yield* refuse("invalid-state", "This branch is not a layer of a stack.");
         }
         const cwd = workspace.worktreePath;
-        const head = yield* runGit(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-        if (!head.ok || head.stdout !== branch) {
-          return yield* refuse("invalid-state", `${branch} is no longer checked out here.`);
-        }
-        if (yield* gitOperationInProgress(cwd)) {
-          return yield* refuse(
-            "invalid-state",
-            "Finish the rebase, merge or cherry-pick in progress first.",
-          );
-        }
         const source = yield* ownRemoteOf(cwd);
         if (source === null) return yield* refuse("invalid-state", `Push ${branch} first.`);
         const fetched = yield* Effect.all([
@@ -2087,109 +2105,136 @@ export const make = Effect.gen(function* () {
         if (Option.isNone(fetched)) {
           return yield* refuse("git-failed", `Could not fetch origin/${parent} and ${branch}.`);
         }
-        if (yield* workspaceBusy(workspace)) {
-          return yield* refuse(
-            "agents-running",
-            "Wait for the agents in this workspace to finish.",
-          );
-        }
-        const status = yield* runGit(cwd, ["status", "--porcelain"]);
-        if (!status.ok || status.stdout !== "") {
-          return yield* refuse(
-            "uncommitted-changes",
-            "Commit or stash the uncommitted changes first.",
-          );
-        }
-        const ownRef = remoteRefOf(source);
-        const published = yield* runGit(cwd, ["rev-parse", "--verify", "--quiet", ownRef]);
-        const ahead = yield* countCommits(cwd, [`${ownRef}..HEAD`]);
-        const behind = yield* countCommits(cwd, [`HEAD..${ownRef}`]);
-        if (!published.ok || ahead === null || behind === null) {
-          return yield* refuse("invalid-state", `Push ${branch} first.`);
-        }
-        if (ahead > 0 && behind > 0) {
-          return yield* refuse(
-            "invalid-state",
-            `${branch} and ${source.remote}/${source.branch} have both changed; reconcile them first.`,
-          );
-        }
-        if (ahead > 0) {
-          return yield* refuse("invalid-state", `Push ${branch} first; it has unpushed commits.`);
-        }
-        if (behind > 0) {
-          yield* syncAs(workspaceId, { action: "pull", source });
-          if (!(yield* runGit(cwd, ["merge", "--ff-only", ownRef])).ok) {
-            return yield* refuse(
-              "git-failed",
-              `Could not fast-forward ${branch} to ${source.remote}/${source.branch}.`,
-            );
-          }
-          appendLog(workspaceId, `Pulled ${source.remote}/${source.branch}.\n`);
-        }
-        const pulled: LayerRebase =
-          behind > 0 ? { outcome: "updated", pushed: false } : { outcome: "up-to-date" };
-        const onto = `refs/remotes/origin/${parent}`;
-        if (!rebase || (yield* runGit(cwd, ["merge-base", "--is-ancestor", onto, "HEAD"])).ok) {
-          return pulled;
-        }
-        const oldBase = yield* layerBaseOf(cwd, stack, branch, parent);
-        if (oldBase === null) {
-          return yield* refuse("git-failed", `Could not tell which commits belong to ${branch}.`);
-        }
-        yield* syncAs(workspaceId, {
-          action: "rebase",
-          source: { remote: "origin", branch: parent },
+        const result = yield* withGitCheckoutLease(
+          cwd,
+          Effect.gen(function* () {
+            const head = yield* runGit(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+            if (!head.ok || head.stdout !== branch) {
+              return yield* refuse("invalid-state", `${branch} is no longer checked out here.`);
+            }
+            if (yield* gitOperationInProgress(cwd)) {
+              return yield* refuse(
+                "invalid-state",
+                "Finish the rebase, merge or cherry-pick in progress first.",
+              );
+            }
+            if (yield* workspaceBusy(workspace)) {
+              return yield* refuse(
+                "agents-running",
+                "Wait for the agents in this workspace to finish.",
+              );
+            }
+            const status = yield* runGit(cwd, ["status", "--porcelain"]);
+            if (!status.ok || status.stdout !== "") {
+              return yield* refuse(
+                "uncommitted-changes",
+                "Commit or stash the uncommitted changes first.",
+              );
+            }
+            const ownRef = remoteRefOf(source);
+            const published = yield* runGit(cwd, ["rev-parse", "--verify", "--quiet", ownRef]);
+            const ahead = yield* countCommits(cwd, [`${ownRef}..HEAD`]);
+            const behind = yield* countCommits(cwd, [`HEAD..${ownRef}`]);
+            if (!published.ok || ahead === null || behind === null) {
+              return yield* refuse("invalid-state", `Push ${branch} first.`);
+            }
+            if (ahead > 0 && behind > 0) {
+              return yield* refuse(
+                "invalid-state",
+                `${branch} and ${source.remote}/${source.branch} have both changed; reconcile them first.`,
+              );
+            }
+            if (ahead > 0) {
+              return yield* refuse(
+                "invalid-state",
+                `Push ${branch} first; it has unpushed commits.`,
+              );
+            }
+            if (behind > 0) {
+              yield* syncAs(workspaceId, { action: "pull", source });
+              if (!(yield* runGit(cwd, ["merge", "--ff-only", ownRef])).ok) {
+                return yield* refuse(
+                  "git-failed",
+                  `Could not fast-forward ${branch} to ${source.remote}/${source.branch}.`,
+                );
+              }
+              appendLog(workspaceId, `Pulled ${source.remote}/${source.branch}.\n`);
+            }
+            const pulled: LayerRebase =
+              behind > 0 ? { outcome: "updated", pushed: false } : { outcome: "up-to-date" };
+            const onto = `refs/remotes/origin/${parent}`;
+            if (!rebase || (yield* runGit(cwd, ["merge-base", "--is-ancestor", onto, "HEAD"])).ok) {
+              return pulled;
+            }
+            const oldBase = yield* layerBaseOf(cwd, stack, branch, parent);
+            if (oldBase === null) {
+              return yield* refuse(
+                "git-failed",
+                `Could not tell which commits belong to ${branch}.`,
+              );
+            }
+            yield* syncAs(workspaceId, {
+              action: "rebase",
+              source: { remote: "origin", branch: parent },
+            });
+            if (!(yield* runGit(cwd, ["rebase", "--onto", onto, oldBase])).ok) {
+              if (
+                (yield* gitOperationInProgress(cwd)) &&
+                !(yield* runGit(cwd, ["rebase", "--abort"])).ok
+              ) {
+                return yield* workspaceError(
+                  "git-failed",
+                  "The rebase stopped and could not be undone; finish it in the workspace.",
+                );
+              }
+              return { outcome: "conflict", oldBase } as const;
+            }
+            const pushed = yield* processRunner
+              .run({
+                command: "git",
+                args: [
+                  "push",
+                  `--force-with-lease=refs/heads/${source.branch}:${published.stdout}`,
+                  source.remote,
+                  `HEAD:refs/heads/${source.branch}`,
+                ],
+                cwd,
+                timeout: "2 minutes",
+                env: { GIT_TERMINAL_PROMPT: "0" },
+              })
+              .pipe(
+                Effect.map((result) => result.code === 0),
+                Effect.orElseSucceed(() => false),
+              );
+            if (!pushed) {
+              yield* runGit(cwd, ["reset", "--keep", published.stdout]);
+              return yield* refuse(
+                "git-failed",
+                `Could not push ${branch}; it is back where it was.`,
+              );
+            }
+            appendLog(workspaceId, `Rebased ${branch} onto origin/${parent}.\n`);
+            return { outcome: "updated", pushed: true } satisfies LayerRebase;
+          }),
+        );
+        if (result.outcome !== "conflict") return result;
+        const text = workspaceStackRebasePrompt({
+          branch,
+          parent,
+          oldBase: result.oldBase,
+          autonomous: true,
         });
-        if (!(yield* runGit(cwd, ["rebase", "--onto", onto, oldBase])).ok) {
-          if (
-            (yield* gitOperationInProgress(cwd)) &&
-            !(yield* runGit(cwd, ["rebase", "--abort"])).ok
-          ) {
-            return yield* workspaceError(
-              "git-failed",
-              "The rebase stopped and could not be undone; finish it in the workspace.",
-            );
-          }
-          const text = workspaceStackRebasePrompt({ branch, parent, oldBase, autonomous: true });
-          const agentThreadId = yield* memberThreads(workspace).pipe(
-            Effect.flatMap((members) =>
-              launchUpdateAgent(
-                workspace,
-                { text, title: `Rebase onto origin/${parent}` },
-                members,
-              ),
+        const agentThreadId = yield* memberThreads(workspace).pipe(
+          Effect.flatMap((members) =>
+            launchUpdateAgent(workspace, { text, title: `Rebase onto origin/${parent}` }, members),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("workspace stack agent not started", { workspaceId, cause }).pipe(
+              Effect.as(null),
             ),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("workspace stack agent not started", { workspaceId, cause }).pipe(
-                Effect.as(null),
-              ),
-            ),
-          );
-          return { outcome: "needs-agent", agentThreadId } satisfies LayerRebase;
-        }
-        const pushed = yield* processRunner
-          .run({
-            command: "git",
-            args: [
-              "push",
-              `--force-with-lease=refs/heads/${source.branch}:${published.stdout}`,
-              source.remote,
-              `HEAD:refs/heads/${source.branch}`,
-            ],
-            cwd,
-            timeout: "2 minutes",
-            env: { GIT_TERMINAL_PROMPT: "0" },
-          })
-          .pipe(
-            Effect.map((result) => result.code === 0),
-            Effect.orElseSucceed(() => false),
-          );
-        if (!pushed) {
-          yield* runGit(cwd, ["reset", "--keep", published.stdout]);
-          return yield* refuse("git-failed", `Could not push ${branch}; it is back where it was.`);
-        }
-        appendLog(workspaceId, `Rebased ${branch} onto origin/${parent}.\n`);
-        return { outcome: "updated", pushed: true } satisfies LayerRebase;
+          ),
+        );
+        return { outcome: "needs-agent", agentThreadId } satisfies LayerRebase;
       }).pipe(
         Effect.ensuring(
           stopSyncing(workspaceId).pipe(Effect.andThen(refreshBehind(workspaceId)), Effect.ignore),

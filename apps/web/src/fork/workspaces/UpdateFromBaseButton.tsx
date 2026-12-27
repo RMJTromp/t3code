@@ -63,7 +63,7 @@ function useUpdateFromBase() {
         title:
           result.value.pushed === true
             ? `Rebased ${name} onto origin/${baseRef}`
-            : `Pulled the latest ${workspace.name}`,
+            : `Pulled the latest ${name}`,
       });
       return;
     }
@@ -161,10 +161,7 @@ function syncLabel(workspace: Workspace, mergeAgentWorking: boolean): string | n
   return `Rebasing onto ${ref}…`;
 }
 
-/**
- * Shows how far the branch trails its own remote and origin's target branch; a click updates it.
- * While a sync changes its files, or its merge chat resolves a conflict, it says so instead.
- */
+/** Shows how far the branch trails its own remote and origin's target branch; a click updates it. */
 export function UpdateFromBaseButton({
   environmentId,
   workspace,

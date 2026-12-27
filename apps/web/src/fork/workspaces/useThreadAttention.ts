@@ -128,11 +128,11 @@ export function isChatWaitingOnWork(
   return subagents.some(isEntryActiveOrHolding);
 }
 
-/** The workspace's hidden merge chat is resolving a conflict. */
 export function isMergeAgentWorking(
   threads: ReadonlyArray<WaitingInput & { readonly id: string }>,
   mergeAgentThreadId: string | null,
 ): boolean {
+  if (mergeAgentThreadId === null) return false;
   return threads.some((thread) => thread.id === mergeAgentThreadId && isChatWaitingOnWork(thread));
 }
 

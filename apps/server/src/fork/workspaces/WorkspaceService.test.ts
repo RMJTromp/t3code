@@ -1679,7 +1679,7 @@ describe("WorkspaceService", () => {
       git(fixture.root, "remote", "add", "origin", remote);
       git(fixture.root, "push", "origin", "main", "main:stable");
       const paths = Object.fromEntries(
-        ["oslo", "lima", "kyiv", "riga"].map((name) => {
+        ["oslo", "lima", "kyiv", "riga", "nice"].map((name) => {
           const worktree = NodePath.join(fixture.root, name);
           git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
           git(worktree, "push", "-u", "origin", "HEAD");
@@ -1704,6 +1704,10 @@ describe("WorkspaceService", () => {
       const limaTip = teammatePush("lima");
       teammatePush("riga");
       commit(paths.lima!, "mine.md", "my own work\n");
+      commit(paths.nice!, "draft.md", "first take\n");
+      git(paths.nice!, "push", "--quiet");
+      git(paths.nice!, "commit", "--quiet", "--amend", "-m", "second take");
+      const niceAmended = git(paths.nice!, "rev-parse", "HEAD");
       commit(fixture.root, "notes.md", "release notes\n");
       git(fixture.root, "push", "origin", "main");
       const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
@@ -1728,7 +1732,7 @@ describe("WorkspaceService", () => {
         git(paths[name]!, "merge-base", "--is-ancestor", commit, "HEAD") === "";
       return Effect.gen(function* () {
         const store = yield* WorkspaceStore.WorkspaceStore;
-        for (const name of ["oslo", "lima", "kyiv"]) {
+        for (const name of ["oslo", "lima", "kyiv", "nice"]) {
           yield* store.save(storedWorkspace(fixture, name, { behindBy: 1 }));
         }
         yield* store.save(
@@ -1749,6 +1753,8 @@ describe("WorkspaceService", () => {
 
         assert.equal(head("kyiv"), kyivSeen);
         assert.isFalse(has("kyiv", "notes.md"));
+
+        assert.equal(head("nice"), niceAmended);
 
         assert.isTrue(has("riga", "review.md"));
         assert.isFalse(has("riga", "notes.md"));
@@ -1789,7 +1795,6 @@ describe("WorkspaceService", () => {
         git(worktree, "push", "-u", "origin", "HEAD");
       }
       const rigaPushed = git(paths.riga!, "rev-parse", "HEAD");
-      // Work nobody pushed yet keeps nice untouched.
       commit(paths.nice!, "wip.md", "wip\n");
       // origin's main moves on after every branch opened its pull request.
       commit(fixture.root, "t3.json", '{ "workspace": {} }\n');

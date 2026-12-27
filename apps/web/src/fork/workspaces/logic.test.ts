@@ -54,6 +54,7 @@ function workspace(overrides: Partial<Workspace> = {}): Workspace {
     linkedIssueNumber: null,
     issueReturnedAt: null,
     linkedPullRequestNumber: null,
+    addedClosingReference: null,
     linkedIssueBranch: null,
     pullRequest: null,
     closingIssueNumbers: [],

@@ -83,11 +83,16 @@ button at the right of the tabs reopens closed chats. Right-click a tab to mark 
 it, close it, or close the others.
 
 The sidebar names the branch checked out in the workspace, even one you switched to yourself, or
-`detached @abc1234` for a detached commit. Once that branch has a pull request, the branch icon
-shows the pull request's state: green when open, gray as a draft, purple once merged, and red when
-closed. A pull request an agent only opened, watched or merged from another branch never takes its
-place. A small issue icon lists the issues that pull request closes, and the issue the workspace was
-started for while its branch is checked out.
+`detached @abc1234` for a detached commit. Once that branch has a pull request, an icon before the
+name shows its state: green when open, gray as a draft, purple once merged, and red when closed. A
+workspace without one has no icon there. A pull request an agent only opened, watched or merged from
+another branch never takes its place. A small issue icon lists the issues that pull request closes,
+and the issue the workspace was started for while its branch is checked out.
+
+Linking an issue to a workspace also links it to the open pull request of the workspace's branch on
+GitHub, as if you had picked it under **Development**, or once that pull request opens. Unlinking the
+issue, or linking it elsewhere, removes only a link T3 Code added; a `Closes #N` in the pull request's
+description stays. This needs the GitHub CLI (`gh`) and permission to edit the issue.
 
 While an agent works, its tab and the workspace in the sidebar show a small spinner. That includes
 setup before a first message, and subagents still running after the main agent's reply. When an
@@ -122,7 +127,7 @@ until you reload the app.
 
 When the target branch on origin gets commits your workspace's branch doesn't have, the workspace
 shows **↓** and how many, in the sidebar and beside its chat tabs. T3 Code fetches the target
-branch every few minutes and recounts after each reply.
+branch every minute and recounts after each reply.
 
 Click it to pull what others pushed to the branch, then merge origin's latest target branch into
 it. It merges rather than rebases, so a branch you already pushed or opened a pull request for stays

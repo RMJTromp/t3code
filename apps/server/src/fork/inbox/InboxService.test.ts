@@ -157,3 +157,88 @@ describe("InboxService issue moves", () => {
     }),
   );
 });
+
+describe("InboxService closing references", () => {
+  const ISSUE = "I_7";
+  const ids = (present: boolean) => ({ nodes: present ? [{ id: ISSUE }] : [] });
+  const run = (
+    operation: "addClosingReference" | "removeClosingReference",
+    pullRequest: { state: string; closes: boolean; linkedByHand: boolean },
+  ) => {
+    const mutations: Array<string> = [];
+    const answer = (args: ReadonlyArray<string>) => {
+      if (args[0] === "repo")
+        return '{"nameWithOwner":"acme/app","url":"https://github.com/acme/app"}';
+      if (args[0] === "api" && args[1] === "user") return "me";
+      const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+      if (query.startsWith("query=mutation")) {
+        mutations.push(/(add|remove)CloseIssueReferences/.exec(query)?.[0] ?? query);
+        return '{"data":{"done":{"clientMutationId":null}}}';
+      }
+      return JSON.stringify({
+        data: {
+          repository: { issue: { id: ISSUE } },
+          resource: {
+            id: "PR_9",
+            state: pullRequest.state,
+            all: ids(pullRequest.closes),
+            manual: ids(pullRequest.linkedByHand),
+          },
+        },
+      });
+    };
+    return Effect.gen(function* () {
+      const inbox = yield* InboxService.InboxService;
+      const outcome = yield* inbox[operation]({
+        projectId,
+        number: 7,
+        pullRequestUrl: "https://github.com/acme/app/pull/9",
+      });
+      return { outcome, mutations };
+    }).pipe(
+      Effect.provide(InboxService.layer),
+      Effect.provideService(ProjectService.ProjectService, {
+        getById: () => Effect.succeedSome({ workspaceRoot: "/repo" }),
+        listPage: () => Effect.succeed({ projects: [], nextCursor: null }),
+      } as never),
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: ({ args }: { args: ReadonlyArray<string> }) =>
+          Effect.succeed({ code: 0, stdout: answer(args), stderr: "" }),
+      } as never),
+      Effect.provide(
+        WorkspaceStore.layer.pipe(
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+  };
+
+  it.effect("writes only a manual link of its own, and only on an open pull request", () =>
+    Effect.gen(function* () {
+      const open = { state: "OPEN", closes: false, linkedByHand: false };
+      assert.deepEqual(yield* run("addClosingReference", open), {
+        outcome: "added",
+        mutations: ["addCloseIssueReferences"],
+      });
+      assert.deepEqual(
+        yield* run("removeClosingReference", { ...open, closes: true, linkedByHand: true }),
+        {
+          outcome: "removed",
+          mutations: ["removeCloseIssueReferences"],
+        },
+      );
+      for (const [operation, pullRequest] of [
+        ["addClosingReference", { ...open, closes: true }],
+        ["addClosingReference", { ...open, state: "MERGED" }],
+        ["removeClosingReference", { ...open, closes: true }],
+        ["removeClosingReference", { ...open, state: "CLOSED", closes: true, linkedByHand: true }],
+      ] as const) {
+        assert.deepEqual(yield* run(operation, pullRequest), {
+          outcome: "unchanged",
+          mutations: [],
+        });
+      }
+    }),
+  );
+});

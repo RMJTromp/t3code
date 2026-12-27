@@ -417,7 +417,6 @@ function StackIndent({ depth }: { depth: number }) {
   );
 }
 
-/** The branch's pull request state, or an empty slot of the same size when it has none. */
 function PullRequestMark({
   pullRequest,
   onClick,
@@ -431,7 +430,12 @@ function PullRequestMark({
   const label = `PR #${pullRequest.number} · ${presentation.label}`;
   return (
     <SharedTooltipTrigger
-      render={<span className="relative z-10 inline-flex shrink-0" onClick={onClick} />}
+      render={
+        <span
+          className={cn("relative z-10 inline-flex shrink-0", onClick && "cursor-pointer")}
+          onClick={onClick}
+        />
+      }
       label={label}
     >
       <presentation.Icon

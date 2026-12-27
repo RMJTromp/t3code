@@ -94,9 +94,10 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
     setPending(false);
     if (result._tag !== "Success") return;
     const { issueMove, pullRequestLink } = result.value;
-    const linkFailed =
-      pullRequestLink?.outcome === "link-failed" || pullRequestLink?.outcome === "unlink-failed";
-    if (issueMove === "moved" || (pullRequestLink !== undefined && !linkFailed)) {
+    const linkChanged =
+      pullRequestLink?.outcome === "linked" || pullRequestLink?.outcome === "unlinked";
+    const linkFailed = pullRequestLink !== undefined && !linkChanged;
+    if (issueMove === "moved" || linkChanged) {
       const { host, pathname } = new URL(item.url);
       const reference = issuePanelReference({
         projectId,

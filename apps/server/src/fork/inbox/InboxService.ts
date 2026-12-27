@@ -484,11 +484,9 @@ const make = Effect.gen(function* () {
   );
 
   const graphql = Effect.fn("InboxService.graphql")(function* (
-    projectId: ProjectId,
+    { cwd, host }: { readonly cwd: string; readonly host: string },
     args: ReadonlyArray<string>,
   ) {
-    const cwd = yield* loadRoot(projectId);
-    const { host } = yield* repositoryOf(projectId, cwd);
     const output = yield* runGh(cwd, ["api", "graphql", "--hostname", host, ...args]);
     if (output.code !== 0) return yield* ghFailure(output.stderr);
     const { data, errors = [] } = yield* decodeInboxEnvelope(output.stdout).pipe(
@@ -505,9 +503,10 @@ const make = Effect.gen(function* () {
     number,
     pullRequestUrl,
   }: ClosingReferenceInput) {
-    const { repository } = yield* repositoryOf(projectId, yield* loadRoot(projectId));
-    const [owner = "", name = ""] = repository.split("/");
-    const data = yield* graphql(projectId, [
+    const cwd = yield* loadRoot(projectId);
+    const { repository, host } = yield* repositoryOf(projectId, cwd);
+    const [owner, name] = repository.split("/");
+    const data = yield* graphql({ cwd, host }, [
       "-f",
       `query=${CLOSING_REFERENCES_QUERY}`,
       "-f",
@@ -522,9 +521,10 @@ const make = Effect.gen(function* () {
     const refs = Option.getOrNull(decodeClosingReferences(data));
     if (refs === null) return yield* ghError("GitHub has no such issue or pull request.");
     const issueId = refs.repository.issue.id;
-    const has = (ids: typeof refs.resource.all) => ids.nodes.some(({ id }) => id === issueId);
+    const has = (ids: typeof refs.resource.all) =>
+      (ids.nodes ?? []).some((node) => node?.id === issueId);
     const write = (mutation: Parameters<typeof closingReferencesMutation>[0]) =>
-      graphql(projectId, [
+      graphql({ cwd, host }, [
         "-f",
         `query=${closingReferencesMutation(mutation)}`,
         "-f",
@@ -544,7 +544,6 @@ const make = Effect.gen(function* () {
     (message: string, input: ClosingReferenceInput) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
-        Effect.timeout("20 seconds"),
         Effect.catchCause((cause) =>
           Effect.as(Effect.logWarning(message, { ...input, cause }), "failed" as const),
         ),

@@ -1239,6 +1239,7 @@ describe("WorkspaceService", () => {
       });
     const keywordClosed = 3;
     let writes: Array<string> = [];
+    let failRemoval = false;
     const takeWrites = () => {
       const taken = writes.toSorted();
       writes = [];
@@ -1259,6 +1260,11 @@ describe("WorkspaceService", () => {
 
       assert.deepEqual(yield* link(7, oslo), { outcome: "linked", pullRequestNumber: 10 });
       assert.deepEqual(takeWrites(), [`add #7 ${url(10)}`]);
+
+      failRemoval = true;
+      assert.deepEqual(yield* link(7, null), { outcome: "unlink-failed", pullRequestNumber: 10 });
+      assert.isUndefined(yield* link(7, oslo));
+      assert.deepEqual(takeWrites(), [`remove #7 ${url(10)}`]);
 
       assert.deepEqual(yield* link(7, lima), { outcome: "linked", pullRequestNumber: 20 });
       assert.deepEqual(takeWrites(), [`add #7 ${url(20)}`, `remove #7 ${url(10)}`]);
@@ -1293,7 +1299,9 @@ describe("WorkspaceService", () => {
         }) =>
           Effect.sync(() => {
             writes.push(`remove #${number} ${pullRequestUrl}`);
-            return "removed" as const;
+            const result = failRemoval ? ("failed" as const) : ("removed" as const);
+            failRemoval = false;
+            return result;
           }),
       } as never),
       Effect.ensuring(Effect.sync(restorePath)),

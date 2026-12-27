@@ -236,7 +236,9 @@ export const closingReferencesMutation = (
   ${name}(input: { issueId: $issue, pullRequestIds: [$pull] }) { clientMutationId }
 }`;
 
-const GqlIds = Schema.Struct({ nodes: Schema.Array(Schema.Struct({ id: Schema.String })) });
+const GqlIds = Schema.Struct({
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({ id: Schema.String })))),
+});
 export const decodeClosingReferences = Schema.decodeUnknownOption(
   Schema.Struct({
     repository: Schema.Struct({ issue: Schema.Struct({ id: Schema.String }) }),

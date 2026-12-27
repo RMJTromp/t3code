@@ -35,6 +35,9 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import { WorkspaceStore } from "../workspaces/WorkspaceStore.ts";
 import { inboxAttention, inboxCounts } from "./inboxAttention.ts";
 import {
+  CLOSING_REFERENCES_QUERY,
+  closingReferencesMutation,
+  decodeClosingReferences,
   decodeFields,
   decodeNode,
   decodeStatuses,
@@ -75,6 +78,10 @@ interface IssueInput {
   readonly number: number;
 }
 
+interface ClosingReferenceInput extends IssueInput {
+  readonly pullRequestUrl: string;
+}
+
 export class InboxService extends Context.Service<
   InboxService,
   {
@@ -93,6 +100,14 @@ export class InboxService extends Context.Service<
     readonly startIssue: (input: IssueInput) => Effect.Effect<IssueMoveOutcome>;
     /** Sends an issue nobody is working on any more back to Todo, unless a pull request has it. */
     readonly returnIssue: (input: IssueInput) => Effect.Effect<IssueMoveOutcome>;
+    /** Links an issue to an open pull request as a manual closing reference, unless it closes it. */
+    readonly addClosingReference: (
+      input: ClosingReferenceInput,
+    ) => Effect.Effect<"added" | "unchanged" | "failed">;
+    /** Removes that manual link while the pull request is open; body keywords stay. */
+    readonly removeClosingReference: (
+      input: ClosingReferenceInput,
+    ) => Effect.Effect<"removed" | "unchanged" | "failed">;
     /** Per-project attention counts, current value first. */
     readonly counts: Stream.Stream<ReadonlyArray<InboxCounts>>;
   }
@@ -468,6 +483,96 @@ const make = Effect.gen(function* () {
     (effect, input) => orFailed(ISSUE_TODO, input)(effect.pipe(Effect.timeout("20 seconds"))),
   );
 
+  const graphql = Effect.fn("InboxService.graphql")(function* (
+    { cwd, host }: { readonly cwd: string; readonly host: string },
+    args: ReadonlyArray<string>,
+  ) {
+    const output = yield* runGh(cwd, ["api", "graphql", "--hostname", host, ...args]);
+    if (output.code !== 0) return yield* ghFailure(output.stderr);
+    const { data, errors = [] } = yield* decodeInboxEnvelope(output.stdout).pipe(
+      Effect.mapError(() => ghError("GitHub answered in a shape T3 Code could not read.")),
+    );
+    if (data == null || errors.length > 0) {
+      return yield* ghError(errors[0]?.message ?? "GitHub returned no data.");
+    }
+    return data;
+  });
+
+  const closingReferences = Effect.fn("InboxService.closingReferences")(function* ({
+    projectId,
+    number,
+    pullRequestUrl,
+  }: ClosingReferenceInput) {
+    const cwd = yield* loadRoot(projectId);
+    const { repository, host } = yield* repositoryOf(projectId, cwd);
+    const [owner, name] = repository.split("/");
+    const data = yield* graphql({ cwd, host }, [
+      "-f",
+      `query=${CLOSING_REFERENCES_QUERY}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-F",
+      `number=${number}`,
+      "-f",
+      `url=${pullRequestUrl}`,
+    ]);
+    const refs = Option.getOrNull(decodeClosingReferences(data));
+    if (refs === null) return yield* ghError("GitHub has no such issue or pull request.");
+    const issueId = refs.repository.issue.id;
+    const has = (ids: typeof refs.resource.all) =>
+      (ids.nodes ?? []).some((node) => node?.id === issueId);
+    const write = (mutation: Parameters<typeof closingReferencesMutation>[0]) =>
+      graphql({ cwd, host }, [
+        "-f",
+        `query=${closingReferencesMutation(mutation)}`,
+        "-f",
+        `issue=${issueId}`,
+        "-f",
+        `pull=${refs.resource.id}`,
+      ]).pipe(Effect.andThen(forget(projectId)));
+    return {
+      open: refs.resource.state === "OPEN",
+      closes: has(refs.resource.all),
+      linkedByHand: has(refs.resource.manual),
+      write,
+    };
+  });
+
+  const logFailure =
+    (message: string, input: ClosingReferenceInput) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.as(Effect.logWarning(message, { ...input, cause }), "failed" as const),
+        ),
+      );
+
+  const addClosingReference: InboxService["Service"]["addClosingReference"] = Effect.fn(
+    "InboxService.addClosingReference",
+  )(
+    function* (input) {
+      const refs = yield* closingReferences(input);
+      if (!refs.open || refs.closes) return "unchanged" as const;
+      yield* refs.write("addCloseIssueReferences");
+      return "added" as const;
+    },
+    (effect, input) => logFailure("closing reference not added", input)(effect),
+  );
+
+  const removeClosingReference: InboxService["Service"]["removeClosingReference"] = Effect.fn(
+    "InboxService.removeClosingReference",
+  )(
+    function* (input) {
+      const refs = yield* closingReferences(input);
+      if (!refs.open || !refs.linkedByHand) return "unchanged" as const;
+      yield* refs.write("removeCloseIssueReferences");
+      return "removed" as const;
+    },
+    (effect, input) => logFailure("closing reference not removed", input)(effect),
+  );
+
   const githubProjects = Effect.gen(function* () {
     const found: Array<ProjectId> = [];
     let cursor: number | null = 0;
@@ -506,6 +611,8 @@ const make = Effect.gen(function* () {
     markSeen,
     startIssue,
     returnIssue,
+    addClosingReference,
+    removeClosingReference,
     counts: SubscriptionRef.changes(countsRef).pipe(
       Stream.map((counts) => Array.from(counts.values())),
     ),

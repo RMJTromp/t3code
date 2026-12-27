@@ -3,16 +3,21 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, Workspace, WorkspaceStackLayer } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  PullRequestState,
+  Workspace,
+  WorkspaceStackLayer,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
+import { useMessages } from "gt-react";
 import {
   ArchiveIcon,
   ChevronRightIcon,
   CircleAlertIcon,
   CircleDotIcon,
   FolderPlusIcon,
-  GitBranchIcon,
   MessageCircleQuestionIcon,
   PlusIcon,
   SettingsIcon,
@@ -20,7 +25,7 @@ import {
 
 import { openCommandPalette } from "../../commandPaletteBus";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { PullRequestStateGlyph } from "../../components/pullRequest/pullRequestPresentation";
+import { resolvePullRequestState } from "../../components/pullRequest/pullRequestPresentation";
 import { SidebarChromeFooter, SidebarChromeHeader } from "../../components/sidebar/SidebarChrome";
 import { Button } from "../../components/ui/button";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
@@ -63,7 +68,11 @@ import { useActiveWorkspaceLocation } from "./useActiveWorkspaceLocation";
 import { useArchiveWorkspace } from "./useArchiveWorkspace";
 import { useCreateWorkspace, useOpenWorkspace } from "./useOpenWorkspace";
 import { TrackStackButton, UpdateFromBaseButton } from "./UpdateFromBaseButton";
-import { type ThreadAttention, useThreadAttention } from "./useThreadAttention";
+import {
+  isMergeAgentWorking,
+  type ThreadAttention,
+  useThreadAttention,
+} from "./useThreadAttention";
 import { useThreadShells } from "./useThreadShells";
 import { BrailleSpinner } from "./BrailleSpinner";
 
@@ -321,6 +330,10 @@ function ProjectGroup({
                 workspace={workspace}
                 depth={depth}
                 members={threadsForWorkspace(projectThreads, workspace)}
+                mergeAgentWorking={isMergeAgentWorking(
+                  projectThreads,
+                  workspace.mergeAgentThreadId,
+                )}
                 subagents={subagents}
                 isActive={
                   active.environmentId === project.environmentId &&
@@ -412,16 +425,41 @@ function StackIndent({ depth }: { depth: number }) {
   );
 }
 
+function PullRequestMark({
+  pullRequest,
+  onClick,
+}: {
+  pullRequest: { number: number; state: PullRequestState; isDraft: boolean } | null;
+  onClick?: () => void;
+}) {
+  const m = useMessages();
+  if (pullRequest === null) return <span aria-hidden className="size-3.5 shrink-0" />;
+  const presentation = resolvePullRequestState(pullRequest, m);
+  const label = `PR #${pullRequest.number} · ${presentation.label}`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          className={cn("relative z-10 inline-flex shrink-0", onClick && "cursor-pointer")}
+          onClick={onClick}
+        />
+      }
+      label={label}
+    >
+      <presentation.Icon
+        role="img"
+        aria-label={label}
+        className={cn("size-3.5 shrink-0", presentation.toneClassName)}
+      />
+    </SharedTooltipTrigger>
+  );
+}
+
 function StackLayerRow({ layer, depth }: { layer: WorkspaceStackLayer; depth: number }) {
-  const pr = layer.pullRequest;
   return (
     <li className="flex h-8 items-center gap-2 pr-1 pl-2 text-sm text-sidebar-muted-foreground/60">
       <StackIndent depth={depth} />
-      {pr ? (
-        <PullRequestStateGlyph state={pr.state} isDraft={pr.isDraft} className="size-3.5" />
-      ) : (
-        <GitBranchIcon className="size-3.5 shrink-0" />
-      )}
+      <PullRequestMark pullRequest={layer.pullRequest} />
       <span className="min-w-0 truncate">{layer.branch}</span>
     </li>
   );
@@ -432,6 +470,7 @@ function WorkspaceRow({
   workspace,
   depth,
   members,
+  mergeAgentWorking,
   subagents,
   isActive,
 }: {
@@ -439,6 +478,7 @@ function WorkspaceRow({
   workspace: Workspace;
   depth: number;
   members: ReadonlyArray<EnvironmentThreadShell>;
+  mergeAgentWorking: boolean;
   subagents: ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>>;
   isActive: boolean;
 }) {
@@ -462,8 +502,8 @@ function WorkspaceRow({
   const target = { environmentId, workspaceId: workspace.id };
   const runningScript = workspace.runningScripts[0];
   const lastActivity = workspaceLastActivity(workspace, members);
-  const pr = workspace.pullRequest;
   const issues = workspaceIssueNumbers(workspace);
+  const openRow = () => void open(environmentId, workspace);
   return (
     <li
       className={cn(
@@ -481,10 +521,8 @@ function WorkspaceRow({
           />
         ) : working ? (
           <BrailleSpinner className="text-xs" />
-        ) : pr ? (
-          <PullRequestStateGlyph state={pr.state} isDraft={pr.isDraft} className="size-3.5" />
         ) : (
-          <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <PullRequestMark pullRequest={workspace.pullRequest} onClick={openRow} />
         )}
         <button
           type="button"
@@ -493,7 +531,7 @@ function WorkspaceRow({
             unread || needsInput ? "font-medium text-foreground" : "text-sidebar-muted-foreground",
             isActive && "text-foreground",
           )}
-          onClick={() => void open(environmentId, workspace)}
+          onClick={openRow}
         >
           {workspaceBranchLabel(workspace)}
         </button>
@@ -514,7 +552,11 @@ function WorkspaceRow({
             className="pointer-events-none size-1.5 shrink-0 rounded-full bg-destructive"
           />
         ) : null}
-        <UpdateFromBaseButton environmentId={environmentId} workspace={workspace} />
+        <UpdateFromBaseButton
+          environmentId={environmentId}
+          workspace={workspace}
+          mergeAgentWorking={mergeAgentWorking}
+        />
         {runningScript ? (
           <span className="ml-auto max-w-24 shrink-0 truncate pr-1 text-primary text-xs group-hover/workspace:hidden">
             {runningScript.name.toLowerCase()}

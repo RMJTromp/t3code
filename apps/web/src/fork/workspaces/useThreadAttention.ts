@@ -128,6 +128,14 @@ export function isChatWaitingOnWork(
   return subagents.some(isEntryActiveOrHolding);
 }
 
+export function isMergeAgentWorking(
+  threads: ReadonlyArray<WaitingInput & { readonly id: string }>,
+  mergeAgentThreadId: string | null,
+): boolean {
+  if (mergeAgentThreadId === null) return false;
+  return threads.some((thread) => thread.id === mergeAgentThreadId && isChatWaitingOnWork(thread));
+}
+
 export function resolveThreadAttention(
   thread: AttentionInput,
   subagents: ReadonlyArray<WaitingInput> = [],

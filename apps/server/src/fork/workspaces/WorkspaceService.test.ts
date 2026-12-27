@@ -452,11 +452,13 @@ const storedWorkspace = (
     linkedIssueNumber: null,
     issueReturnedAt: null,
     linkedPullRequestNumber: null,
+    addedClosingReference: null,
     linkedIssueBranch: null,
     pullRequest: null,
     closingIssueNumbers: [],
     stack: null,
     diverged: false,
+    syncing: null,
     detachedHead: null,
     targetRef: null,
     ...overrides,
@@ -1219,6 +1221,103 @@ describe("WorkspaceService", () => {
     );
   });
 
+  it.effect("adds a linked issue to the branch's open PR and takes back only what it added", () => {
+    const fixture = makeFixture();
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-closing-"));
+    NodeFS.writeFileSync(NodePath.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    const url = (number: number) => `https://github.com/o/r/pull/${number}`;
+    const record = (name: string, number: number, linkedIssueNumber: number | null = null) =>
+      storedWorkspace(fixture, name, {
+        branch: name,
+        status: "failed",
+        linkedIssueNumber,
+        pullRequest: { number, url: url(number), state: "open", isDraft: false },
+      });
+    const keywordClosed = 3;
+    let writes: Array<string> = [];
+    let failRemoval = false;
+    const takeWrites = () => {
+      const taken = writes.toSorted();
+      writes = [];
+      return taken;
+    };
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(record("oslo", 10));
+      yield* store.save(record("lima", 20, keywordClosed));
+      const service = yield* WorkspaceService.make;
+      const link = (number: number, workspaceId: WorkspaceId | null) =>
+        Effect.map(
+          service.linkItem({ projectId: fixture.projectId, kind: "issue", number, workspaceId }),
+          ({ pullRequestLink }) => pullRequestLink,
+        );
+      const oslo = WorkspaceId.make("ws-oslo");
+      const lima = WorkspaceId.make("ws-lima");
+
+      assert.deepEqual(yield* link(7, oslo), { outcome: "linked", pullRequestNumber: 10 });
+      assert.deepEqual(takeWrites(), [`add #7 ${url(10)}`]);
+
+      failRemoval = true;
+      assert.deepEqual(yield* link(7, null), { outcome: "unlink-failed", pullRequestNumber: 10 });
+      assert.isUndefined(yield* link(7, oslo));
+      assert.deepEqual(takeWrites(), [`remove #7 ${url(10)}`]);
+
+      assert.deepEqual(yield* link(7, lima), { outcome: "linked", pullRequestNumber: 20 });
+      assert.deepEqual(takeWrites(), [`add #7 ${url(20)}`, `remove #7 ${url(10)}`]);
+
+      assert.deepEqual(yield* link(7, null), { outcome: "unlinked", pullRequestNumber: 20 });
+      assert.deepEqual(takeWrites(), [`remove #7 ${url(20)}`]);
+
+      assert.isUndefined(yield* link(keywordClosed, lima));
+      assert.isUndefined(yield* link(keywordClosed, null));
+      assert.deepEqual(takeWrites(), [`add #${keywordClosed} ${url(20)}`]);
+
+      assert.deepEqual(yield* link(7, oslo), { outcome: "linked", pullRequestNumber: 10 });
+      failRemoval = true;
+      assert.deepEqual(yield* link(8, oslo), { outcome: "unlink-failed", pullRequestNumber: 10 });
+      assert.deepEqual(takeWrites(), [`add #7 ${url(10)}`, `remove #7 ${url(10)}`]);
+      assert.deepEqual(yield* link(8, oslo), { outcome: "linked", pullRequestNumber: 10 });
+      assert.deepEqual(takeWrites(), [`add #8 ${url(10)}`, `remove #7 ${url(10)}`]);
+    }).pipe(
+      Effect.provideService(InboxService.InboxService, {
+        startIssue: () => Effect.succeed("unchanged" as const),
+        returnIssue: () => Effect.succeed("unchanged" as const),
+        addClosingReference: ({
+          number,
+          pullRequestUrl,
+        }: {
+          number: number;
+          pullRequestUrl: string;
+        }) =>
+          Effect.sync(() => {
+            writes.push(`add #${number} ${pullRequestUrl}`);
+            return number === keywordClosed ? ("unchanged" as const) : ("added" as const);
+          }),
+        removeClosingReference: ({
+          number,
+          pullRequestUrl,
+        }: {
+          number: number;
+          pullRequestUrl: string;
+        }) =>
+          Effect.sync(() => {
+            writes.push(`remove #${number} ${pullRequestUrl}`);
+            const result = failRemoval ? ("failed" as const) : ("removed" as const);
+            failRemoval = false;
+            return result;
+          }),
+      } as never),
+      Effect.ensuring(Effect.sync(restorePath)),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
   it.effect("remembers its chats' latest turn start or end, archived chats included", () => {
     const fixture = makeFixture();
     const worktreePath = NodePath.join(fixture.root, "oslo");
@@ -1574,6 +1673,109 @@ describe("WorkspaceService", () => {
   });
 
   it.effect(
+    "on its own, lands on what was pushed to the branch since the last fetch before merging the target branch",
+    () => {
+      const fixture = makeFixture();
+      const commit = (cwd: string, file: string, text: string) => {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), text);
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", `edit ${file}`);
+      };
+      const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+      git(remote, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "remote", "add", "origin", remote);
+      git(fixture.root, "push", "origin", "main", "main:stable");
+      const paths = Object.fromEntries(
+        ["oslo", "lima", "kyiv", "riga", "nice"].map((name) => {
+          const worktree = NodePath.join(fixture.root, name);
+          git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+          git(worktree, "push", "-u", "origin", "HEAD");
+          return [name, worktree];
+        }),
+      );
+      const teammate = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-teammate-"));
+      git(teammate, "clone", "--quiet", remote, ".");
+      git(teammate, "config", "user.email", "teammate@example.com");
+      git(teammate, "config", "user.name", "Teammate");
+      const teammatePush = (name: string) => {
+        git(teammate, "checkout", "--quiet", `fork/${name}`);
+        commit(teammate, "review.md", "teammate's fix\n");
+        git(teammate, "push", "--quiet", "origin", "HEAD");
+        return git(teammate, "rev-parse", "HEAD");
+      };
+      const kyivSeen = teammatePush("kyiv");
+      git(paths.kyiv!, "pull", "--quiet", "--ff-only");
+      git(teammate, "commit", "--quiet", "--amend", "-m", "rewritten fix");
+      git(teammate, "push", "--quiet", "--force", "origin", "HEAD");
+      const osloTip = teammatePush("oslo");
+      const limaTip = teammatePush("lima");
+      teammatePush("riga");
+      commit(paths.lima!, "mine.md", "my own work\n");
+      commit(paths.nice!, "draft.md", "first take\n");
+      git(paths.nice!, "push", "--quiet");
+      git(paths.nice!, "commit", "--quiet", "--amend", "-m", "second take");
+      const niceAmended = git(paths.nice!, "rev-parse", "HEAD");
+      commit(fixture.root, "notes.md", "release notes\n");
+      git(fixture.root, "push", "origin", "main");
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          'if [ "$(basename "$(pwd)")" = riga ]; then echo "no pull requests found" >&2; exit 1; fi',
+          `echo '{"state":"OPEN","isDraft":false,"mergedAt":null,"baseRefName":"main"}'`,
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      const has = (name: string, file: string) =>
+        NodeFS.existsSync(NodePath.join(paths[name]!, file));
+      const head = (name: string) => git(paths[name]!, "rev-parse", "HEAD");
+      const isAncestor = (name: string, commit: string) =>
+        git(paths[name]!, "merge-base", "--is-ancestor", commit, "HEAD") === "";
+      return Effect.gen(function* () {
+        const store = yield* WorkspaceStore.WorkspaceStore;
+        for (const name of ["oslo", "lima", "kyiv", "nice"]) {
+          yield* store.save(storedWorkspace(fixture, name, { behindBy: 1 }));
+        }
+        yield* store.save(
+          storedWorkspace(fixture, "riga", { baseRef: "stable", behindBy: 0, behindRemoteBy: 1 }),
+        );
+        const service = yield* WorkspaceService.make;
+
+        yield* service.autoUpdateFromBase;
+
+        assert.isTrue(has("oslo", "review.md") && has("oslo", "notes.md"));
+        assert.isTrue(isAncestor("oslo", osloTip));
+        assert.equal(git(remote, "rev-parse", "fork/oslo"), head("oslo"));
+
+        assert.isTrue(
+          has("lima", "review.md") && has("lima", "mine.md") && has("lima", "notes.md"),
+        );
+        assert.equal(git(remote, "rev-parse", "fork/lima"), limaTip);
+
+        assert.equal(head("kyiv"), kyivSeen);
+        assert.isFalse(has("kyiv", "notes.md"));
+
+        assert.equal(head("nice"), niceAmended);
+
+        assert.isTrue(has("riga", "review.md"));
+        assert.isFalse(has("riga", "notes.md"));
+        assert.equal(fixture.launches.length, 0);
+      }).pipe(
+        Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
+
+  it.effect(
     "keeps a ready, fully pushed pull request current, and hands conflicts to an agent once",
     () => {
       const fixture = makeFixture();
@@ -1588,17 +1790,18 @@ describe("WorkspaceService", () => {
       git(fixture.root, "remote", "add", "origin", remote);
       git(fixture.root, "push", "origin", "main");
       const paths = Object.fromEntries(
-        ["oslo", "lima", "rome", "kyiv", "nice", "bern"].map((name) => {
+        ["oslo", "lima", "rome", "kyiv", "nice", "bern", "riga", "pisa", "vigo"].map((name) => {
           const worktree = NodePath.join(fixture.root, name);
           git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
           return [name, worktree];
         }),
       );
       commit(paths.lima!, "t3.json", "{}\n");
+      commit(paths.pisa!, "t3.json", "[]\n");
       for (const worktree of Object.values(paths)) {
         git(worktree, "push", "-u", "origin", "HEAD");
       }
-      // Work nobody pushed yet keeps nice untouched.
+      const rigaPushed = git(paths.riga!, "rev-parse", "HEAD");
       commit(paths.nice!, "wip.md", "wip\n");
       // origin's main moves on after every branch opened its pull request.
       commit(fixture.root, "t3.json", '{ "workspace": {} }\n');
@@ -1649,9 +1852,13 @@ describe("WorkspaceService", () => {
         NodePath.join(bin, "gh"),
         [
           "#!/bin/sh",
-          // kyiv's pull request is still a draft.
-          'if [ "$(basename "$(pwd)")" = kyiv ]; then draft=true; else draft=false; fi',
-          `echo "{\\"state\\":\\"OPEN\\",\\"isDraft\\":$draft,\\"mergedAt\\":null,\\"baseRefName\\":\\"main\\"}"`,
+          'case "$(basename "$(pwd)")" in',
+          "  kyiv) state=OPEN draft=true ;;",
+          "  vigo) state=CLOSED draft=false ;;",
+          "  riga|pisa) echo 'no pull requests found for branch' >&2; exit 1 ;;",
+          "  *) state=OPEN draft=false ;;",
+          "esac",
+          `echo "{\\"state\\":\\"$state\\",\\"isDraft\\":$draft,\\"mergedAt\\":null,\\"baseRefName\\":\\"main\\"}"`,
         ].join("\n"),
         { mode: 0o755 },
       );
@@ -1669,11 +1876,19 @@ describe("WorkspaceService", () => {
         yield* service.autoUpdateFromBase;
         yield* service.autoUpdateFromBase;
 
-        assert.equal(git(remote, "rev-parse", "fork/oslo"), git(paths.oslo!, "rev-parse", "HEAD"));
-        assert.isTrue(NodeFS.existsSync(NodePath.join(paths.oslo!, "notes.md")));
-        for (const untouched of ["rome", "kyiv", "nice", "bern"]) {
-          assert.isFalse(NodeFS.existsSync(NodePath.join(paths[untouched]!, "notes.md")));
+        const merged = (name: string) => NodeFS.existsSync(NodePath.join(paths[name]!, "notes.md"));
+        const pushedHead = (name: string) =>
+          git(remote, "rev-parse", `fork/${name}`) === git(paths[name]!, "rev-parse", "HEAD");
+        for (const name of ["oslo", "kyiv"]) {
+          assert.isTrue(merged(name) && pushedHead(name), name);
         }
+        assert.isTrue(merged("nice") && !pushedHead("nice"));
+        assert.isTrue(merged("riga"));
+        assert.equal(git(remote, "rev-parse", "fork/riga"), rigaPushed);
+        for (const untouched of ["rome", "bern", "pisa", "vigo"]) {
+          assert.isFalse(merged(untouched), untouched);
+        }
+        assert.isTrue((yield* service.list).every((workspace) => workspace.syncing === null));
         assert.equal(fixture.launches.length, 1);
         const [launch] = fixture.launches;
         assert.equal(launch?.interactionMode, "default");
@@ -1883,14 +2098,21 @@ describe("WorkspaceService", () => {
         assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
         assert.equal(git(lima, "rev-list", "--merges", "--count", "HEAD"), "0");
 
+        git(teammate, "fetch", "--quiet", "origin", "api");
+        git(teammate, "checkout", "--quiet", "-B", "api", "origin/api");
+        commit(teammate, "api-2.md");
+        git(teammate, "push", "--quiet", "origin", "api");
+        git(teammate, "checkout", "--quiet", "auth");
         git(teammate, "reset", "--hard", "HEAD~1");
         commit(teammate, "auth-3.md");
         git(teammate, "push", "--force", "origin", "auth");
         git(fixture.root, "fetch", "origin");
         yield* service.autoUpdateFromBase;
         assert.isTrue(has("auth-3.md"));
+        assert.isTrue(has("api-2.md"));
         assert.isFalse(has("auth-2.md"));
-        assert.equal(git(lima, "rev-list", "--count", "origin/auth..HEAD"), "2");
+        assert.equal(git(lima, "rev-list", "--count", "origin/auth..HEAD"), "3");
+        assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
 
         git(teammate, "fetch", "origin", "main");
         git(teammate, "checkout", "--quiet", "-B", "main", "origin/main");
@@ -1906,8 +2128,14 @@ describe("WorkspaceService", () => {
           "main",
         );
         assert.isTrue(has("main-1.md"));
-        assert.equal(git(lima, "rev-list", "--count", "origin/main..HEAD"), "2");
+        assert.equal(git(lima, "rev-list", "--count", "origin/main..HEAD"), "3");
         assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
+
+        git(lima, "reset", "--hard", "HEAD~1");
+        const dropped = git(lima, "rev-parse", "HEAD");
+        const refused = yield* Effect.flip(service.updateFromBase(layer!.id));
+        assert.equal(refused.reason, "invalid-state");
+        assert.equal(git(lima, "rev-parse", "HEAD"), dropped);
       }).pipe(
         Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),
         Effect.ensuring(Effect.sync(restorePath)),
@@ -2029,6 +2257,157 @@ describe("WorkspaceService", () => {
         assert.lengthOf(mergesOnBranch(), 2);
         assert.equal(git(rio, "rev-parse", "HEAD^1"), published);
         assert.equal(git(remote, "rev-parse", "fork/rio"), published);
+      }).pipe(
+        Effect.ensuring(Effect.sync(restorePath)),
+        Effect.scoped,
+        Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+      );
+    },
+  );
+
+  it.effect("fetches the target branch even when the remote deleted a workspace's branch", () => {
+    const fixture = makeFixture();
+    const remote = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-origin-"));
+    git(remote, "init", "--bare", "--initial-branch=main");
+    git(fixture.root, "remote", "add", "origin", remote);
+    git(fixture.root, "push", "origin", "main");
+    const paths = Object.fromEntries(
+      ["oslo", "lima"].map((name) => {
+        const worktree = NodePath.join(fixture.root, name);
+        git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+        git(worktree, "push", "-u", "origin", "HEAD");
+        return [name, worktree];
+      }),
+    );
+    git(fixture.root, "push", "origin", "--delete", "fork/lima");
+    const elsewhere = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-clone-"));
+    git(elsewhere, "clone", "--quiet", remote, ".");
+    for (const file of ["one.md", "two.md"]) {
+      NodeFS.writeFileSync(NodePath.join(elsewhere, file), "x\n");
+      git(elsewhere, "add", file);
+      git(elsewhere, "-c", "user.name=T", "-c", "user.email=t@t", "commit", "-m", file);
+    }
+    git(elsewhere, "push", "origin", "main");
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+    NodeFS.writeFileSync(NodePath.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      for (const name of ["oslo", "lima"]) {
+        yield* store.save(storedWorkspace(fixture, name, { worktreePath: paths[name]! }));
+      }
+      const service = yield* WorkspaceService.make;
+
+      for (const id of ["ws-oslo", "ws-lima"]) {
+        yield* awaitWorkspace(
+          service,
+          (workspace) => workspace.id === id && workspace.behindBy === 2,
+        );
+      }
+    }).pipe(
+      Effect.ensuring(Effect.sync(restorePath)),
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.effect(
+    "reads every workspace's pull request in one GitHub call, never another owner's",
+    () => {
+      const fixture = makeFixture();
+      const remotes = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-github-"));
+      const origin = NodePath.join(remotes, "o", "r.git");
+      NodeFS.mkdirSync(origin, { recursive: true });
+      git(origin, "init", "--bare", "--initial-branch=main");
+      git(fixture.root, "config", `url.${remotes}/.insteadOf`, "https://github.com/");
+      git(fixture.root, "remote", "add", "origin", "https://github.com/o/r.git");
+      git(fixture.root, "push", "origin", "main");
+      const paths = Object.fromEntries(
+        ["oslo", "zurich"].map((name) => {
+          const worktree = NodePath.join(fixture.root, name);
+          git(fixture.root, "worktree", "add", "-b", `fork/${name}`, worktree, "main");
+          git(worktree, "push", "-u", "origin", "HEAD");
+          return [name, worktree];
+        }),
+      );
+      const node = (fields: Record<string, unknown>) => ({
+        url: `https://github.com/o/r/pull/${String(fields.number)}`,
+        isDraft: false,
+        mergedAt: null,
+        baseRefName: "main",
+        isCrossRepository: false,
+        closingIssuesReferences: { nodes: [] },
+        ...fields,
+      });
+      const mergedInAnotherOwnersFork = node({
+        number: 9,
+        state: "MERGED",
+        mergedAt: "2026-10-20T00:00:00Z",
+        headRefName: "fork/oslo",
+        isCrossRepository: true,
+      });
+      const nodes = [
+        mergedInAnotherOwnersFork,
+        node({ number: 7, state: "OPEN", headRefName: "fork/zurich" }),
+      ];
+      const answer = JSON.stringify({
+        data: {
+          repository: {
+            defaultBranchRef: { name: "main" },
+            h0: { nodes },
+            h1: { nodes },
+          },
+        },
+      });
+      const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-"));
+      const calls = NodePath.join(bin, "calls.log");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "gh"),
+        [
+          "#!/bin/sh",
+          `echo "$1 $2" >> "${calls}"`,
+          'case "$1 $2" in',
+          '  "repo view") echo "https://github.com/o/r" ;;',
+          '  "api graphql")',
+          '    case "$*" in',
+          `      *"pullRequests(headRefName"*) echo batch >> "${calls}"; echo '${answer}' ;;`,
+          `      *) echo '{"data":{"repository":{}}}' ;;`,
+          "    esac ;;",
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const previousPath = process.env.PATH;
+      process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+      const restorePath = () => {
+        process.env.PATH = previousPath;
+      };
+      return Effect.gen(function* () {
+        const store = yield* WorkspaceStore.WorkspaceStore;
+        for (const name of ["oslo", "zurich"]) {
+          yield* store.save(
+            storedWorkspace(fixture, name, { worktreePath: paths[name]!, behindBy: 0 }),
+          );
+        }
+        const service = yield* WorkspaceService.make;
+
+        yield* awaitWorkspace(
+          service,
+          (workspace) => workspace.id === "ws-zurich" && workspace.pullRequest?.number === 7,
+        );
+        yield* service.autoUpdateFromBase;
+
+        const oslo = (yield* service.list).find((workspace) => workspace.id === "ws-oslo");
+        assert.equal(oslo?.status, "ready");
+        assert.isNull(oslo?.pullRequest);
+        const asked = NodeFS.readFileSync(calls, "utf8").split("\n");
+        assert.notInclude(asked, "pr view");
+        assert.equal(asked.filter((call) => call === "batch").length, 1);
       }).pipe(
         Effect.ensuring(Effect.sync(restorePath)),
         Effect.scoped,

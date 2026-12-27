@@ -122,7 +122,7 @@ until you reload the app.
 
 When the target branch on origin gets commits your workspace's branch doesn't have, the workspace
 shows **↓** and how many, in the sidebar and beside its chat tabs. T3 Code fetches the target
-branch every few minutes and recounts after each reply.
+branch every minute and recounts after each reply.
 
 Click it to merge origin's latest target branch into the workspace's branch. It merges rather
 than rebases, so a branch you already pushed or opened a pull request for stays intact. Wait for

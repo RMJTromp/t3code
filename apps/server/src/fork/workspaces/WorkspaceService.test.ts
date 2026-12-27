@@ -2123,6 +2123,12 @@ describe("WorkspaceService", () => {
         assert.isTrue(has("main-1.md"));
         assert.equal(git(lima, "rev-list", "--count", "origin/main..HEAD"), "3");
         assert.equal(git(remote, "rev-parse", "api"), git(lima, "rev-parse", "HEAD"));
+
+        git(lima, "reset", "--hard", "HEAD~1");
+        const dropped = git(lima, "rev-parse", "HEAD");
+        const refused = yield* Effect.flip(service.updateFromBase(layer!.id));
+        assert.equal(refused.reason, "invalid-state");
+        assert.equal(git(lima, "rev-parse", "HEAD"), dropped);
       }).pipe(
         Effect.provideService(WorkspaceService.AutoMergeTiming, { behindForMs: 0, intervalMs: 0 }),
         Effect.ensuring(Effect.sync(restorePath)),

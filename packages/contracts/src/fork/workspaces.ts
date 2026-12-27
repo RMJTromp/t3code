@@ -140,7 +140,6 @@ export const WorkspaceMergeSource = Schema.Struct({
 });
 export type WorkspaceMergeSource = typeof WorkspaceMergeSource.Type;
 
-/** The git command changing a workspace's files right now. */
 export const WorkspaceSync = Schema.Struct({
   action: Schema.Literals(["pull", "merge", "rebase"]),
   source: WorkspaceMergeSource,
@@ -382,7 +381,6 @@ export type WorkspaceCommand = typeof WorkspaceCommand.Type;
 export const IssueMoveOutcome = Schema.Literals(["moved", "unchanged", "failed"]);
 export type IssueMoveOutcome = typeof IssueMoveOutcome.Type;
 
-/** What linking or unlinking an issue did to the branch pull request's closing references. */
 export const PullRequestLinkResult = Schema.Struct({
   outcome: Schema.Literals(["linked", "unlinked", "link-failed", "unlink-failed"]),
   pullRequestNumber: PositiveInt,

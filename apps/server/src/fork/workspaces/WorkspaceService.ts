@@ -1099,6 +1099,12 @@ export const make = Effect.gen(function* () {
         let replaced: { readonly published: string; readonly unfolded: string } | null = null;
         const cwd = workspace.worktreePath;
         if (sources.length > 0) {
+          if (yield* gitOperationInProgress(cwd)) {
+            return yield* workspaceError(
+              "invalid-state",
+              "Finish the rebase, merge or cherry-pick in progress first.",
+            );
+          }
           const status = yield* runGit(cwd, ["status", "--porcelain"]);
           const clean = status.ok && status.stdout === "";
           if (auto !== null && !clean) {
@@ -1138,7 +1144,8 @@ export const make = Effect.gen(function* () {
               );
               continue;
             }
-            if (isBase ? agent : auto === null) {
+            const handOff = isBase ? agent : auto === null;
+            if (handOff) {
               outcome = "needs-agent";
               conflicting = source;
             }
@@ -1482,14 +1489,15 @@ export const make = Effect.gen(function* () {
   const autoMergedAt = new Map<WorkspaceId, number>();
   const readyForReview = (pr: Option.Option<GhPullRequestState>) =>
     Option.exists(pr, ({ state, isDraft }) => state === "OPEN" && !isDraft);
+  const finished = (pr: Option.Option<GhPullRequestState>) =>
+    Option.exists(pr, ({ state }) => state !== "OPEN");
   const autoUpdateWorkspace = Effect.fn("WorkspaceService.autoUpdateWorkspace")(function* (
     workspace: Workspace,
     cached: Option.Option<GhPullRequestState>,
   ) {
     const baseRef = workspace.baseRef;
     if (workspace.status !== "ready" || workspace.setupPending || baseRef === null) return;
-    if (workspace.diverged || workspace.branch === null) return;
-    if (Option.isSome(cached) && cached.value.state !== "OPEN") return;
+    if (workspace.diverged || workspace.branch === null || finished(cached)) return;
     const behindBy = ((yield* countBehind(workspace)) ?? 0) + (workspace.behindRemoteBy ?? 0);
     const now = yield* Clock.currentTimeMillis;
     if (behindBy === 0) {
@@ -1505,10 +1513,12 @@ export const make = Effect.gen(function* () {
     const own = yield* ownRemoteOf(cwd);
     const tips = yield* runGit(cwd, [
       "rev-parse",
+      "HEAD",
       baseRemoteRef,
       ...(own === null ? [] : [remoteRefOf(own)]),
     ]);
-    if (!tips.ok || autoUpdatedTo.get(workspace.id) === tips.stdout) return;
+    const attempt = `${tips.stdout}\n${readyForReview(cached)}`;
+    if (!tips.ok || autoUpdatedTo.get(workspace.id) === attempt) return;
     if (yield* workspaceBusy(workspace)) return;
     const status = yield* runGit(cwd, ["status", "--porcelain"]);
     if (!status.ok || status.stdout !== "" || (yield* gitOperationInProgress(cwd))) return;
@@ -1520,23 +1530,26 @@ export const make = Effect.gen(function* () {
         : !(readyForReview(cached) && !unpushed) &&
           !remoteMoved &&
           !(yield* mergesCleanly(cwd, baseRemoteRef));
-    autoUpdatedTo.set(workspace.id, tips.stdout);
+    autoUpdatedTo.set(workspace.id, attempt);
+    autoMergedAt.set(workspace.id, now);
     if (nothingToDo) return;
     // A merge moves the target ahead of the branch, often before the cache sees it merged;
     // merging that target back in would push to a finished branch.
     const pr = Option.isSome(cached)
       ? yield* recentPullRequestOf(workspace, { fresh: true })
       : cached;
-    if (Option.isSome(pr) && pr.value.state !== "OPEN") return;
-    autoMergedAt.set(workspace.id, now);
+    if (finished(pr)) return;
     behindSince.delete(workspace.id);
     const retryLater = Effect.sync(() => autoUpdatedTo.delete(workspace.id));
     if (workspace.stack !== null) {
-      const result = yield* rebaseLayer(workspace.id, true, readyForReview(pr));
+      const result = yield* rebaseLayer(workspace.id, {
+        automatic: true,
+        rebase: readyForReview(pr),
+      });
       if (result.outcome === "skipped") yield* retryLater;
       return;
     }
-    yield* updateFromBase(workspace.id, { agent: readyForReview(pr) && !unpushed }).pipe(
+    yield* updateFromBase(workspace.id, { agent: readyForReview(pr) }).pipe(
       Effect.tapError(() => retryLater),
     );
   });
@@ -1757,8 +1770,7 @@ export const make = Effect.gen(function* () {
 
   const rebaseLayer = Effect.fn("WorkspaceService.rebaseLayer")(function* (
     workspaceId: WorkspaceId,
-    automatic: boolean,
-    rebase = true,
+    { automatic, rebase }: { readonly automatic: boolean; readonly rebase: boolean },
   ) {
     const refuse = (reason: WorkspaceError["reason"], message: string) =>
       automatic
@@ -1932,7 +1944,14 @@ export const make = Effect.gen(function* () {
   });
 
   const updateLayer = Effect.fn("WorkspaceService.updateLayer")(function* (workspace: Workspace) {
-    const result = yield* rebaseLayer(workspace.id, false);
+    const pr = yield* recentPullRequestOf(workspace, { fresh: true });
+    if (finished(pr)) {
+      return yield* workspaceError(
+        "invalid-state",
+        "This branch's pull request is already merged or closed.",
+      );
+    }
+    const result = yield* rebaseLayer(workspace.id, { automatic: false, rebase: true });
     return {
       workspace: (yield* get(workspace.id)).workspace,
       outcome: result.outcome === "skipped" ? ("up-to-date" as const) : result.outcome,
@@ -1953,10 +1972,7 @@ export const make = Effect.gen(function* () {
           return yield* workspaceError("invalid-state", "This branch is not in a stack on GitHub.");
         }
         const cwd = workspace.worktreePath;
-        const busy =
-          Array.from(busyTerminals.values()).some((busyPath) => samePath(busyPath, cwd)) ||
-          (yield* memberThreads(workspace)).some(isBusyInBackground);
-        if (busy) {
+        if (yield* workspaceBusy(workspace)) {
           return yield* workspaceError(
             "agents-running",
             "Wait for the agents in this workspace to finish.",

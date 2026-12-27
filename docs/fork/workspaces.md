@@ -125,27 +125,24 @@ shows **↓** and how many, in the sidebar and beside its chat tabs. T3 Code fet
 branch every few minutes and recounts after each reply.
 
 Click it to pull what others pushed to the branch, then merge origin's latest target branch into
-it. It merges rather
-than rebases, so a branch you already pushed or opened a pull request for stays intact. Wait for
-the workspace's agents to finish first. If the merge conflicts, or your uncommitted changes are in
-the way, T3 Code undoes it and opens the workspace's merge chat, where an agent merges and
-resolves the conflicts.
+it. It merges rather than rebases, so a branch you already pushed or opened a pull request for stays
+intact. Wait for the workspace's agents to finish first. If the merge conflicts, or your uncommitted
+changes are in the way, T3 Code undoes it and opens the workspace's merge chat, where an agent
+merges and resolves the conflicts.
 
-Every workspace stays up to date by itself while nothing is happening in it (no agent or subagent
-working, no command running, no uncommitted files). Once its branch has been behind for five
-minutes, so a run of merges on the target lands as one, T3 Code first fetches the branch's own
-remote and pulls what others pushed to it, then merges the target branch, but only when that
-merges without conflicts. It works at most once every 15 minutes, and each new pair of commits on
-the target and the branch's remote is tried once. While it changes files, a spinner replaces **↓**;
-hover it to see what it is doing. The workspace log lists each pull, merge and push.
+Every workspace also stays up to date by itself while nothing is happening in it (no agent or
+subagent working, no command running, no uncommitted files). Once its branch has been behind for
+five minutes, so a run of merges on the target lands as one, T3 Code pulls what others pushed to
+the branch, then merges the target branch when that merges without conflicts, at most once every
+15 minutes. While it changes files, a spinner replaces **↓**; hover it to see what it is doing.
 
 It pushes only when the branch has an open pull request (draft or ready) and the merge is all
-there is to push, so a merge never publishes work in progress. A branch without a pull request
-keeps its merges locally until you push. If someone force-pushed over commits you already have, the
-pull is left to you. A branch whose pull request is ready for review and fully pushed also hands
-conflicts to an agent, which merges, resolves, commits, and pushes in the workspace's merge chat;
-the spinner stays while it works, and clicking it opens that chat. A branch whose pull request was
-merged or closed is never touched. Pushing needs the GitHub CLI (`gh`) on the machine running T3
+there is to push, so a merge never publishes work in progress; a branch without a pull request keeps
+its merges until you push. If someone force-pushed over commits you already have, the pull is left
+to you. A branch whose pull request is ready for review and fully pushed also hands conflicts to an
+agent, which merges, resolves, commits, and pushes in the workspace's merge chat; the spinner stays
+while it works, and clicking it opens that chat. A branch whose pull request was merged or closed is
+never touched. Telling pull requests apart needs the GitHub CLI (`gh`) on the machine running T3
 Code.
 
 Each workspace has one merge chat, reused for every conflict and kept out of the sidebar, its chat

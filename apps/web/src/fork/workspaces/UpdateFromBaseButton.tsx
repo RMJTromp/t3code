@@ -145,6 +145,8 @@ function stackBehindLabel(workspace: Workspace): string | null {
   const base = workspace.behindBy ?? 0;
   if (workspace.diverged)
     return `${workspace.branch} and its remote have both changed. Reconcile them first.`;
+  if (remote > 0 && base > 0 && workspace.baseRef !== null)
+    return `${commits(remote)} on its remote and ${commits(base)} new on origin/${workspace.baseRef}. Click to pull and rebase.`;
   if (remote > 0) return `${commits(remote)} on its remote this branch lacks. Click to pull them.`;
   if (base === 0 || workspace.baseRef === null) return null;
   return `${commits(base)} new on origin/${workspace.baseRef}. Click to rebase onto it.`;

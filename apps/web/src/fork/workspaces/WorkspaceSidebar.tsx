@@ -68,7 +68,11 @@ import { useActiveWorkspaceLocation } from "./useActiveWorkspaceLocation";
 import { useArchiveWorkspace } from "./useArchiveWorkspace";
 import { useCreateWorkspace, useOpenWorkspace } from "./useOpenWorkspace";
 import { TrackStackButton, UpdateFromBaseButton } from "./UpdateFromBaseButton";
-import { type ThreadAttention, useThreadAttention } from "./useThreadAttention";
+import {
+  isMergeAgentWorking,
+  type ThreadAttention,
+  useThreadAttention,
+} from "./useThreadAttention";
 import { useThreadShells } from "./useThreadShells";
 import { BrailleSpinner } from "./BrailleSpinner";
 
@@ -326,6 +330,10 @@ function ProjectGroup({
                 workspace={workspace}
                 depth={depth}
                 members={threadsForWorkspace(projectThreads, workspace)}
+                mergeAgentWorking={isMergeAgentWorking(
+                  projectThreads,
+                  workspace.mergeAgentThreadId,
+                )}
                 subagents={subagents}
                 isActive={
                   active.environmentId === project.environmentId &&
@@ -462,6 +470,7 @@ function WorkspaceRow({
   workspace,
   depth,
   members,
+  mergeAgentWorking,
   subagents,
   isActive,
 }: {
@@ -469,6 +478,7 @@ function WorkspaceRow({
   workspace: Workspace;
   depth: number;
   members: ReadonlyArray<EnvironmentThreadShell>;
+  mergeAgentWorking: boolean;
   subagents: ReadonlyMap<string, ReadonlyArray<EnvironmentThreadShell>>;
   isActive: boolean;
 }) {
@@ -542,7 +552,11 @@ function WorkspaceRow({
             className="pointer-events-none size-1.5 shrink-0 rounded-full bg-destructive"
           />
         ) : null}
-        <UpdateFromBaseButton environmentId={environmentId} workspace={workspace} />
+        <UpdateFromBaseButton
+          environmentId={environmentId}
+          workspace={workspace}
+          mergeAgentWorking={mergeAgentWorking}
+        />
         {runningScript ? (
           <span className="ml-auto max-w-24 shrink-0 truncate pr-1 text-primary text-xs group-hover/workspace:hidden">
             {runningScript.name.toLowerCase()}

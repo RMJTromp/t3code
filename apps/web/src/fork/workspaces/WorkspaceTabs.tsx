@@ -65,7 +65,11 @@ import { useWorkspaceForPath } from "./state";
 import { useWorkspaceTabOrder } from "./tabOrder";
 import { useOpenWorkspace } from "./useOpenWorkspace";
 import { UpdateFromBaseButton } from "./UpdateFromBaseButton";
-import { clearSkippedCompletion, useThreadAttention } from "./useThreadAttention";
+import {
+  clearSkippedCompletion,
+  isMergeAgentWorking,
+  useThreadAttention,
+} from "./useThreadAttention";
 import { useThreadShells } from "./useThreadShells";
 
 type TabMenuAction = "mark-unread" | "rename" | "close" | "close-others";
@@ -440,7 +444,11 @@ function WorkspaceTabStrip({
           </button>
         </div>
       </ScrollArea>
-      <UpdateFromBaseButton environmentId={environmentId} workspace={workspace} />
+      <UpdateFromBaseButton
+        environmentId={environmentId}
+        workspace={workspace}
+        mergeAgentWorking={isMergeAgentWorking(environmentThreads, workspace.mergeAgentThreadId)}
+      />
       <ClosedChatsMenu
         environmentId={environmentId}
         workspace={workspace}

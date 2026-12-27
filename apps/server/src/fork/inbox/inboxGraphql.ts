@@ -218,6 +218,37 @@ export const decodeRepository = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ nameWithOwner: Schema.String, url: Schema.String })),
 );
 
+export const CLOSING_REFERENCES_QUERY = `query($owner: String!, $name: String!, $number: Int!, $url: URI!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { id } }
+  resource(url: $url) {
+    ... on PullRequest {
+      id
+      state
+      all: closingIssuesReferences(first: 50) { nodes { id } }
+      manual: closingIssuesReferences(first: 50, userLinkedOnly: true) { nodes { id } }
+    }
+  }
+}`;
+
+export const closingReferencesMutation = (
+  name: "addCloseIssueReferences" | "removeCloseIssueReferences",
+) => `mutation($issue: ID!, $pull: ID!) {
+  ${name}(input: { issueId: $issue, pullRequestIds: [$pull] }) { clientMutationId }
+}`;
+
+const GqlIds = Schema.Struct({ nodes: Schema.Array(Schema.Struct({ id: Schema.String })) });
+export const decodeClosingReferences = Schema.decodeUnknownOption(
+  Schema.Struct({
+    repository: Schema.Struct({ issue: Schema.Struct({ id: Schema.String }) }),
+    resource: Schema.Struct({
+      id: Schema.String,
+      state: Schema.String,
+      all: GqlIds,
+      manual: GqlIds,
+    }),
+  }),
+);
+
 const closeReasonOf = (reason: string | null | undefined): { readonly closeReason?: string } =>
   reason == null || reason === "" || reason === "REOPENED"
     ? {}

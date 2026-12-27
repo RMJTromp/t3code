@@ -9,6 +9,7 @@ import {
   type IssueMoveOutcome,
   type OrchestrationV2ThreadShell,
   type ProjectId,
+  type PullRequestLinkResult,
   type SetProjectWorkspaceScriptsInput,
   type ThreadId,
   type Workspace,
@@ -143,12 +144,14 @@ export class WorkspaceService extends Context.Service<
     ) => Effect.Effect<Workspace, WorkspaceError>;
     /**
      * An item belongs to one workspace, so linking it takes it from any other. Linking an issue
-     * also starts it on GitHub, and unlinking it sends it back to Todo.
+     * also starts it on GitHub and adds it to the branch's open pull request; unlinking sends it
+     * back to Todo and takes back only that pull request link.
      */
     readonly linkItem: (input: WorkspaceLinkItemInput) => Effect.Effect<
       {
         readonly workspace: Workspace | null;
         readonly issueMove?: IssueMoveOutcome;
+        readonly pullRequestLink?: PullRequestLinkResult;
       },
       WorkspaceError
     >;
@@ -1222,6 +1225,93 @@ export const make = Effect.gen(function* () {
       ...record,
       workspace: { ...record.workspace, ...shown },
     }));
+    const opened =
+      shown.pullRequest?.state === "open" &&
+      !(
+        current.pullRequest?.state === "open" &&
+        current.pullRequest.number === shown.pullRequest.number
+      );
+    if (opened && current.linkedIssueNumber !== null) {
+      yield* Effect.forkIn(syncClosingReference(workspaceId), backgroundScope);
+    }
+  });
+
+  const sameReference = (
+    left: Workspace["addedClosingReference"],
+    right: Workspace["addedClosingReference"],
+  ) => left?.issueNumber === right?.issueNumber && left?.pullRequestUrl === right?.pullRequestUrl;
+
+  /** Adds the linked issue to the branch's open pull request, and takes back only what it added. */
+  const syncClosingReference = Effect.fn("WorkspaceService.syncClosingReference")(function* (
+    workspaceId: WorkspaceId,
+  ) {
+    const workspace = records.get(workspaceId)?.workspace;
+    if (workspace === undefined || Option.isNone(inbox)) return {};
+    const { projectId, linkedIssueNumber, linkedIssueBranch, pullRequest } = workspace;
+    const added = workspace.addedClosingReference;
+    const onItsBranch =
+      linkedIssueBranch === null ||
+      linkedIssueBranch === (workspace.branch ?? workspace.detachedHead);
+    const desired =
+      linkedIssueNumber !== null && onItsBranch && pullRequest?.state === "open"
+        ? {
+            issueNumber: linkedIssueNumber,
+            pullRequestNumber: pullRequest.number,
+            pullRequestUrl: pullRequest.url,
+          }
+        : null;
+    const steps: {
+      removed?: { result: "removed" | "unchanged" | "failed"; pullRequestNumber: number };
+      added?: { result: "added" | "unchanged" | "failed"; pullRequestNumber: number };
+    } = {};
+    if (added !== null && added.issueNumber !== linkedIssueNumber) {
+      const result = yield* inbox.value.removeClosingReference({
+        projectId,
+        number: added.issueNumber,
+        pullRequestUrl: added.pullRequestUrl,
+      });
+      yield* update(workspaceId, (record) => {
+        const current = record.workspace;
+        if (!sameReference(current.addedClosingReference, added)) return record;
+        const shown = result === "removed" && current.pullRequest?.url === added.pullRequestUrl;
+        return {
+          ...record,
+          workspace: {
+            ...current,
+            addedClosingReference: null,
+            closingIssueNumbers: shown
+              ? current.closingIssueNumbers.filter((number) => number !== added.issueNumber)
+              : current.closingIssueNumbers,
+          },
+        };
+      }).pipe(Effect.ignore);
+      steps.removed = { result, pullRequestNumber: added.pullRequestNumber };
+    }
+    if (desired !== null && !sameReference(added, desired)) {
+      const result = yield* inbox.value.addClosingReference({
+        projectId,
+        number: desired.issueNumber,
+        pullRequestUrl: desired.pullRequestUrl,
+      });
+      if (result === "added") {
+        yield* update(workspaceId, (record) => {
+          const current = record.workspace;
+          const shown = current.pullRequest?.url === desired.pullRequestUrl;
+          return {
+            ...record,
+            workspace: {
+              ...current,
+              addedClosingReference: desired,
+              closingIssueNumbers: shown
+                ? [...new Set([...current.closingIssueNumbers, desired.issueNumber])]
+                : current.closingIssueNumbers,
+            },
+          };
+        }).pipe(Effect.ignore);
+      }
+      steps.added = { result, pullRequestNumber: desired.pullRequestNumber };
+    }
+    return steps;
   });
 
   /** A branch whose pull request merged before the workspace existed is being reused. */
@@ -2951,6 +3041,7 @@ export const make = Effect.gen(function* () {
           linkedPullRequestNumber: null,
           pullRequest: null,
           closingIssueNumbers: [],
+          addedClosingReference: null,
           stack: null,
           diverged: false,
         };
@@ -3412,15 +3503,45 @@ export const make = Effect.gen(function* () {
       );
       yield* Effect.forEach(previous, ({ id }) => setLink(id, null), { discard: true });
       if (kind !== "issue" || Option.isNone(inbox)) return { workspace: linked };
-      if (linked === null) {
-        const left = previous.find(isLive);
-        return left !== undefined && (yield* leavesIssueBehind(left))
-          ? { workspace: null, issueMove: yield* returnIssueOf(left) }
-          : { workspace: null };
-      }
+      const left = previous.find(isLive);
+      const moveIssue =
+        linked !== null
+          ? inbox.value.startIssue({ projectId, number })
+          : left === undefined
+            ? Effect.undefined
+            : Effect.flatMap(leavesIssueBehind(left), (leaves) =>
+                leaves ? returnIssueOf(left) : Effect.undefined,
+              );
+      const touched = [...(linked === null ? [] : [linked]), ...previous];
+      const [issueMove, synced] = yield* Effect.all(
+        [
+          moveIssue,
+          Effect.forEach(touched, ({ id }) => syncClosingReference(id), {
+            concurrency: "unbounded",
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const unlinking = linked === null;
+      const step = unlinking ? synced.find(({ removed }) => removed)?.removed : synced[0]?.added;
+      const failed = step?.result === "failed";
+      const pullRequestLink: PullRequestLinkResult | undefined =
+        step === undefined || step.result === "unchanged"
+          ? undefined
+          : {
+              outcome: unlinking
+                ? failed
+                  ? "unlink-failed"
+                  : "unlinked"
+                : failed
+                  ? "link-failed"
+                  : "linked",
+              pullRequestNumber: step.pullRequestNumber,
+            };
       return {
-        workspace: linked,
-        issueMove: yield* inbox.value.startIssue({ projectId, number }),
+        workspace: linked === null ? null : (records.get(linked.id)?.workspace ?? linked),
+        ...(issueMove === undefined ? {} : { issueMove }),
+        ...(pullRequestLink === undefined ? {} : { pullRequestLink }),
       };
     },
   );

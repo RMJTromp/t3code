@@ -203,6 +203,14 @@ export const Workspace = Schema.Struct({
   linkedPullRequestNumber: Schema.NullOr(PositiveInt).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** The closing reference T3 Code added for the linked issue; unlinking removes only this one. */
+  addedClosingReference: Schema.NullOr(
+    Schema.Struct({
+      issueNumber: PositiveInt,
+      pullRequestNumber: PositiveInt,
+      pullRequestUrl: TrimmedNonEmptyString,
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type Workspace = typeof Workspace.Type;
 
@@ -366,6 +374,13 @@ export type WorkspaceCommand = typeof WorkspaceCommand.Type;
 export const IssueMoveOutcome = Schema.Literals(["moved", "unchanged", "failed"]);
 export type IssueMoveOutcome = typeof IssueMoveOutcome.Type;
 
+/** What linking or unlinking an issue did to the branch pull request's closing references. */
+export const PullRequestLinkResult = Schema.Struct({
+  outcome: Schema.Literals(["linked", "unlinked", "link-failed", "unlink-failed"]),
+  pullRequestNumber: PositiveInt,
+});
+export type PullRequestLinkResult = typeof PullRequestLinkResult.Type;
+
 /** `needs-agent`: the merge hit conflicts or local changes and was undone, for an agent to redo. */
 export const WorkspaceUpdateOutcome = Schema.Literals(["updated", "up-to-date", "needs-agent"]);
 export type WorkspaceUpdateOutcome = typeof WorkspaceUpdateOutcome.Type;
@@ -385,6 +400,7 @@ export const WorkspaceCommandResult = Schema.Struct({
   inbox: Schema.optional(InboxResult),
   /** What linking, unlinking or starting an issue did to its GitHub status. */
   issueMove: Schema.optional(IssueMoveOutcome),
+  pullRequestLink: Schema.optional(PullRequestLinkResult),
 });
 export type WorkspaceCommandResult = typeof WorkspaceCommandResult.Type;
 

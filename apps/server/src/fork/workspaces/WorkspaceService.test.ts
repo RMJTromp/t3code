@@ -452,6 +452,7 @@ const storedWorkspace = (
     linkedIssueNumber: null,
     issueReturnedAt: null,
     linkedPullRequestNumber: null,
+    addedClosingReference: null,
     linkedIssueBranch: null,
     pullRequest: null,
     closingIssueNumbers: [],
@@ -1214,6 +1215,88 @@ describe("WorkspaceService", () => {
       yield* service.linkItem({ ...item, workspaceId: null });
       assert.deepEqual(yield* links, { oslo: [null, 7], lima: [null, null], elsewhere: [7, 7] });
     }).pipe(
+      Effect.scoped,
+      Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
+    );
+  });
+
+  it.effect("adds a linked issue to the branch's open PR and takes back only what it added", () => {
+    const fixture = makeFixture();
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fork-ws-gh-closing-"));
+    NodeFS.writeFileSync(NodePath.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${NodePath.delimiter}${previousPath ?? ""}`;
+    const restorePath = () => {
+      process.env.PATH = previousPath;
+    };
+    const url = (number: number) => `https://github.com/o/r/pull/${number}`;
+    const record = (name: string, number: number, linkedIssueNumber: number | null = null) =>
+      storedWorkspace(fixture, name, {
+        branch: name,
+        status: "failed",
+        linkedIssueNumber,
+        pullRequest: { number, url: url(number), state: "open", isDraft: false },
+      });
+    const keywordClosed = 3;
+    let writes: Array<string> = [];
+    const takeWrites = () => {
+      const taken = writes.toSorted();
+      writes = [];
+      return taken;
+    };
+    return Effect.gen(function* () {
+      const store = yield* WorkspaceStore.WorkspaceStore;
+      yield* store.save(record("oslo", 10));
+      yield* store.save(record("lima", 20, keywordClosed));
+      const service = yield* WorkspaceService.make;
+      const link = (number: number, workspaceId: WorkspaceId | null) =>
+        Effect.map(
+          service.linkItem({ projectId: fixture.projectId, kind: "issue", number, workspaceId }),
+          ({ pullRequestLink }) => pullRequestLink,
+        );
+      const oslo = WorkspaceId.make("ws-oslo");
+      const lima = WorkspaceId.make("ws-lima");
+
+      assert.deepEqual(yield* link(7, oslo), { outcome: "linked", pullRequestNumber: 10 });
+      assert.deepEqual(takeWrites(), [`add #7 ${url(10)}`]);
+
+      assert.deepEqual(yield* link(7, lima), { outcome: "linked", pullRequestNumber: 20 });
+      assert.deepEqual(takeWrites(), [`add #7 ${url(20)}`, `remove #7 ${url(10)}`]);
+
+      assert.deepEqual(yield* link(7, null), { outcome: "unlinked", pullRequestNumber: 20 });
+      assert.deepEqual(takeWrites(), [`remove #7 ${url(20)}`]);
+
+      assert.isUndefined(yield* link(keywordClosed, lima));
+      assert.isUndefined(yield* link(keywordClosed, null));
+      assert.deepEqual(takeWrites(), [`add #${keywordClosed} ${url(20)}`]);
+    }).pipe(
+      Effect.provideService(InboxService.InboxService, {
+        startIssue: () => Effect.succeed("unchanged" as const),
+        returnIssue: () => Effect.succeed("unchanged" as const),
+        addClosingReference: ({
+          number,
+          pullRequestUrl,
+        }: {
+          number: number;
+          pullRequestUrl: string;
+        }) =>
+          Effect.sync(() => {
+            writes.push(`add #${number} ${pullRequestUrl}`);
+            return number === keywordClosed ? ("unchanged" as const) : ("added" as const);
+          }),
+        removeClosingReference: ({
+          number,
+          pullRequestUrl,
+        }: {
+          number: number;
+          pullRequestUrl: string;
+        }) =>
+          Effect.sync(() => {
+            writes.push(`remove #${number} ${pullRequestUrl}`);
+            return "removed" as const;
+          }),
+      } as never),
+      Effect.ensuring(Effect.sync(restorePath)),
       Effect.scoped,
       Effect.provide(WorkspaceStore.layer.pipe(Layer.provideMerge(servicesLayer(fixture)))),
     );

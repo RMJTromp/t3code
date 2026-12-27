@@ -2,6 +2,7 @@ import {
   ISSUE_IN_PROGRESS,
   ISSUE_TODO,
   IssueTrackerKind,
+  type PullRequestLinkResult,
   type Workspace,
   type WorkspaceId,
 } from "@t3tools/contracts";
@@ -34,6 +35,15 @@ import { isLinkedByHand, newWorkspaceSeedFor, workspaceForItem, workspaceWorkLab
 
 const NEW_WORKSPACE = "new-workspace";
 const UNLINK = "unlink";
+const PULL_REQUEST_LINK_NOTES: Record<
+  PullRequestLinkResult["outcome"],
+  (pullRequestNumber: number) => string
+> = {
+  linked: (number) => `Linked to PR #${number}.`,
+  unlinked: (number) => `Unlinked from PR #${number}.`,
+  "link-failed": (number) => `Could not link it to PR #${number}.`,
+  "unlink-failed": (number) => `Could not unlink it from PR #${number}.`,
+};
 
 function chatCountLabel(count: number): string {
   if (count === 0) return "No chats yet";
@@ -83,8 +93,10 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
     });
     setPending(false);
     if (result._tag !== "Success") return;
-    const { issueMove } = result.value;
-    if (issueMove === "moved") {
+    const { issueMove, pullRequestLink } = result.value;
+    const linkFailed =
+      pullRequestLink?.outcome === "link-failed" || pullRequestLink?.outcome === "unlink-failed";
+    if (issueMove === "moved" || (pullRequestLink !== undefined && !linkFailed)) {
       const { host, pathname } = new URL(item.url);
       const reference = issuePanelReference({
         projectId,
@@ -102,10 +114,13 @@ export function WorkspaceLinkDialog({ target }: { target: WorkspaceLinkTarget })
     const notes = [
       issueMove === "moved" ? `Moved to ${destination}.` : undefined,
       issueMove === "failed" ? `Could not move it to ${destination}.` : undefined,
+      pullRequestLink === undefined
+        ? undefined
+        : PULL_REQUEST_LINK_NOTES[pullRequestLink.outcome](pullRequestLink.pullRequestNumber),
       replaced == null ? undefined : `It replaces ${noun} #${replaced} there.`,
     ].filter((note) => note !== undefined);
     toastManager.add({
-      type: issueMove === "failed" ? "warning" : "success",
+      type: issueMove === "failed" || linkFailed ? "warning" : "success",
       title:
         workspace === null
           ? `Unlinked #${item.number}`
